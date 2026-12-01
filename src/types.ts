@@ -26,11 +26,17 @@ export type SubjectName =
 
 export type UserRole = 'student' | 'teacher' | 'admin';
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'paused';
-export type ResultMode = 'instant' | 'admin_review';
+export type ResultMode = 'instant' | 'admin_review' | 'instant_per_question';
 export type TestAccessMode = 'instant_open' | 'scheduled_window';
 export type DifficultyTier = 'Standard' | 'Conceptual' | 'Board Exam';
-export type TestDeliveryOverride = 'inherit' | 'instant' | 'admin_review';
+export type TestDeliveryOverride = 'inherit' | 'instant' | 'admin_review' | 'instant_per_question';
 export type ExamBoard = 'fbise_nbf' | 'punjab_ptb';
+
+export function getResultModeShortLabel(mode: ResultMode): string {
+  if (mode === 'instant_per_question') return 'Option 3: Live Check (Green/Red)';
+  if (mode === 'admin_review') return 'Option 2: Admin Review';
+  return 'Option 1: Instant';
+}
 
 export const EXAM_BOARDS: Array<{
   value: ExamBoard;
@@ -41,11 +47,6 @@ export const EXAM_BOARDS: Array<{
     value: 'fbise_nbf',
     label: 'Federal Board (FBISE · National Book Foundation — NBF)',
     shortLabel: 'Federal Board (FBISE / NBF)',
-  },
-  {
-    value: 'punjab_ptb',
-    label: 'Punjab Board (BISE · Punjab Textbook Board — PTB / PCTB)',
-    shortLabel: 'Punjab Board (PTB / PCTB)',
   },
 ];
 
@@ -91,7 +92,7 @@ export const SUBJECTS: SubjectName[] = SUBJECT_GROUPS.flatMap((g) => g.subjects)
 export const DIFFICULTIES: DifficultyTier[] = ['Standard', 'Conceptual', 'Board Exam'];
 
 export const CURRICULUM_BOARD_LABEL =
-  'Federal Board (FBISE · NBF) & Punjab Board (PTB / PCTB) — Sciences & Arts';
+  'Federal Board (FBISE · National Book Foundation — NBF) — Sciences & Arts';
 
 export const GRADE_LABELS: Record<GradeLevel, string> = {
   '9th': '9th Class (SSC-I)',
@@ -1012,6 +1013,8 @@ export interface MCQTest {
   durationMinutes: number;
   questionCount: number;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   questions: MCQQuestion[];
   shortQuestionCount?: number;
   longQuestionCount?: number;
@@ -1049,6 +1052,8 @@ export interface TestAttempt {
   score: number;
   totalQuestions: number;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   obtainedMarks?: number;
   totalMarks?: number;
   percentage: number;
@@ -1083,6 +1088,74 @@ export function getAttemptBreakdown(
   const wrong = Math.max(0, attempted - correct);
   const skipped = Math.max(0, total - attempted);
   return { total, attempted, correct, wrong, skipped };
+}
+
+export function calculateMcqNetMarks(input: {
+  answers: number[];
+  questions: MCQQuestion[];
+  marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
+}): {
+  score: number;
+  wrongCount: number;
+  skippedCount: number;
+  marksPerQuestion: number;
+  negativeMarking: boolean;
+  negativeMarksPerWrong: number;
+  obtainedMarks: number;
+  totalMarks: number;
+  percentage: number;
+} {
+  const totalQuestions = input.questions.length;
+  let score = 0;
+  let wrongCount = 0;
+  let skippedCount = 0;
+
+  input.questions.forEach((q, idx) => {
+    const ans = input.answers[idx];
+    if (ans === q.correctIndex) {
+      score += 1;
+    } else if (typeof ans === 'number' && ans >= 0) {
+      wrongCount += 1;
+    } else {
+      skippedCount += 1;
+    }
+  });
+
+  const rawMarks = Number(input.marksPerQuestion);
+  const marksPerQuestion =
+    Number.isFinite(rawMarks) && rawMarks >= 0.25 && rawMarks <= 10
+      ? Math.round(rawMarks * 100) / 100
+      : 1;
+
+  const negativeMarking = Boolean(input.negativeMarking);
+  const rawPenalty = Number(input.negativeMarksPerWrong);
+  const negativeMarksPerWrong = negativeMarking
+    ? Number.isFinite(rawPenalty) && rawPenalty >= 0 && rawPenalty <= 10
+      ? Math.round(rawPenalty * 100) / 100
+      : 1
+    : 0;
+
+  const rawObtained = score * marksPerQuestion - wrongCount * negativeMarksPerWrong;
+  const obtainedMarks = Math.round(rawObtained * 100) / 100;
+  const totalMarks = Math.round(totalQuestions * marksPerQuestion * 100) / 100;
+  const percentage =
+    totalMarks > 0
+      ? Math.max(0, Math.min(100, Math.round((obtainedMarks / totalMarks) * 1000) / 10))
+      : 100;
+
+  return {
+    score,
+    wrongCount,
+    skippedCount,
+    marksPerQuestion,
+    negativeMarking,
+    negativeMarksPerWrong,
+    obtainedMarks,
+    totalMarks,
+    percentage,
+  };
 }
 
 export function isSingleStudentGrade(grade: unknown): grade is GradeLevel {

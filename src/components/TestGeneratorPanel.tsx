@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Check, Pencil, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Layers, Pencil, Plus, Printer, RefreshCw, Trash2, X } from 'lucide-react';
 import {
   CURRICULUM_BOARD_LABEL,
   DIFFICULTIES,
@@ -11,19 +11,28 @@ import {
   GradeLevel,
   MAX_TOPIC_LENGTH,
   MCQQuestion,
+  MCQTest,
   SUBJECT_GROUPS,
   SubjectName,
   SubjectiveQuestion,
   SystemSettings,
   TestDeliveryOverride,
+  getResultModeShortLabel,
   getSyllabusChapters,
 } from '../types';
-import { getActiveEditionClass, getEditionAllowedGrades } from '../config/appEdition';
+import {
+  getActiveEditionBoard,
+  getActiveEditionClass,
+  getBoardEditionLabel,
+  getEditionAllowedGrades,
+  isBoardRestricted,
+} from '../config/appEdition';
 import { useAuth } from '../context/AuthContext';
 import {
   generateMCQsFromServer,
   publishMCQTest,
   recordTeacherActivity,
+  updateMCQTestContent,
 } from '../services/mcqService';
 import {
   FBISE_PATTERN_MODES,
@@ -38,6 +47,15 @@ import {
   isFbiseExcludedChapter,
 } from '../data/fbiseExclusions';
 import { PrintablePaperModal } from './PrintablePaperModal';
+import { McqFourSetsModal } from './McqFourSetsModal';
+
+function isoToDateTimeLocal(iso: string | undefined): string {
+  if (!iso || !iso.trim()) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 interface TestGeneratorPanelProps {
   creatorUid: string;
@@ -47,6 +65,8 @@ interface TestGeneratorPanelProps {
   defaultGrade?: GradeLevel | 'All';
   lockedGrade?: GradeLevel;
   systemSettings: SystemSettings;
+  editingTest?: MCQTest | null;
+  onCancelEdit?: () => void;
   onPublished?: () => void;
 }
 
@@ -58,11 +78,17 @@ export function TestGeneratorPanel({
   defaultGrade,
   lockedGrade,
   systemSettings,
+  editingTest = null,
+  onCancelEdit,
   onPublished,
 }: TestGeneratorPanelProps) {
   const { firebaseUser, userProfile } = useAuth();
+  const panelRootRef = useRef<HTMLDivElement | null>(null);
   const activeEdition = getActiveEditionClass();
   const editionGrades = getEditionAllowedGrades(activeEdition);
+  const activeBoardEdition = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoardEdition);
+  const initialBoard: ExamBoard = activeBoardEdition === 'punjab_ptb' ? 'punjab_ptb' : 'fbise_nbf';
   const effectiveLockedGrade: GradeLevel | undefined =
     lockedGrade ?? (editionGrades.length === 1 ? editionGrades[0] : undefined);
   const initialGrade: GradeLevel =
@@ -72,13 +98,13 @@ export function TestGeneratorPanel({
       : editionGrades[0]);
   const initialSubject: SubjectName =
     defaultSubject && defaultSubject !== 'All' ? defaultSubject : 'Physics';
-  const initialPattern = getOfficialPattern('fbise_nbf', initialGrade, initialSubject, 'reformed_50_50');
+  const initialPattern = getOfficialPattern(initialBoard, initialGrade, initialSubject, 'reformed_50_50');
 
-  const [board, setBoard] = useState<ExamBoard>('fbise_nbf');
+  const [board, setBoard] = useState<ExamBoard>(initialBoard);
   const [patternMode, setPatternMode] = useState<FbisePatternMode>('reformed_50_50');
   const [paperHeaderStyle, setPaperHeaderStyle] = useState<
     'fbise_official' | 'apsacs_official' | 'standard'
-  >('fbise_official');
+  >(initialBoard === 'punjab_ptb' ? 'standard' : 'fbise_official');
   const [schoolName, setSchoolName] = useState('');
   const [examLabel, setExamLabel] = useState('');
   const examLabelInputRef = useRef<HTMLInputElement | null>(null);
@@ -96,6 +122,8 @@ export function TestGeneratorPanel({
   const [shortChoiceNote, setShortChoiceNote] = useState(initialPattern.shortChoiceNote);
   const [longChoiceNote, setLongChoiceNote] = useState(initialPattern.longChoiceNote);
   const [marksPerQuestion, setMarksPerQuestion] = useState<number>(initialPattern.mcqMarks);
+  const [negativeMarking, setNegativeMarking] = useState<boolean>(false);
+  const [negativeMarksPerWrong, setNegativeMarksPerWrong] = useState<number>(1);
   const [marksPerShort, setMarksPerShort] = useState<number>(initialPattern.shortMarks);
   const [marksPerLong, setMarksPerLong] = useState<number>(initialPattern.longMarks);
   const [longMarksList, setLongMarksList] = useState<number[] | undefined>(
@@ -118,10 +146,70 @@ export function TestGeneratorPanel({
   const [longQuestions, setLongQuestions] = useState<SubjectiveQuestion[]>([]);
   const [generating, setGenerating] = useState(false);
   const [generationProgress, setGenerationProgress] = useState<string | null>(null);
+  const [replacingTarget, setReplacingTarget] = useState<{
+    type: 'mcq' | 'short' | 'long';
+    index: number;
+  } | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
+  const [showFourSetsModal, setShowFourSetsModal] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const loadedEditIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!editingTest) {
+      if (loadedEditIdRef.current !== null) {
+        loadedEditIdRef.current = null;
+      }
+      return;
+    }
+    if (loadedEditIdRef.current === editingTest.id) return;
+    loadedEditIdRef.current = editingTest.id;
+
+    const testBoard: ExamBoard = editingTest.board === 'punjab_ptb' ? 'punjab_ptb' : 'fbise_nbf';
+    setBoard(testBoard);
+    setGrade(editingTest.grade);
+    setSubject(editingTest.subject);
+    setDifficulty(editingTest.difficulty);
+    setTopic(editingTest.topic || '');
+    setSelectedChapters([]);
+    setTitle(editingTest.title || '');
+    setSchoolName(editingTest.schoolName || '');
+    setExamLabel(editingTest.examLabel || '');
+    setPaperDate(editingTest.paperDate || '');
+    setDurationMinutes(editingTest.durationMinutes || 15);
+    setMarksPerQuestion(editingTest.marksPerQuestion ?? 1);
+    setNegativeMarking(Boolean(editingTest.negativeMarking));
+    setNegativeMarksPerWrong(
+      editingTest.negativeMarking ? (editingTest.negativeMarksPerWrong ?? 1) : 1,
+    );
+    setQuestions((editingTest.questions ?? []).map((q) => ({ ...q, options: [...q.options] as [string, string, string, string] })));
+    setShortQuestions((editingTest.shortQuestions ?? []).map((q) => ({ ...q })));
+    setLongQuestions((editingTest.longQuestions ?? []).map((q) => ({ ...q })));
+    setQuestionCount((editingTest.questions ?? []).length);
+    setShortQuestionCount((editingTest.shortQuestions ?? []).length);
+    setLongQuestionCount((editingTest.longQuestions ?? []).length);
+    setShortChoiceNote(editingTest.shortChoiceNote || '');
+    setLongChoiceNote(editingTest.longChoiceNote || '');
+    setSectionATimeMinutes(editingTest.sectionATimeMinutes ?? initialPattern.sectionATimeMinutes);
+    setPatternLabel(editingTest.patternLabel || '');
+    setDeliveryMode(editingTest.deliveryMode || 'inherit');
+    setPublishToStudents(Boolean(editingTest.isActive));
+    setAllowedGrades(
+      editingTest.allowedGrades && editingTest.allowedGrades.length > 0
+        ? [...editingTest.allowedGrades]
+        : [editingTest.grade],
+    );
+    setScheduledReleaseAt(isoToDateTimeLocal(editingTest.scheduledReleaseAt));
+    setScheduledEndAt(isoToDateTimeLocal(editingTest.scheduledEndAt));
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    requestAnimationFrame(() => {
+      panelRootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, [editingTest, initialPattern.sectionATimeMinutes]);
 
   const activeOfficialPattern = getOfficialPattern(board, grade, subject, patternMode);
 
@@ -255,6 +343,87 @@ export function TestGeneratorPanel({
     } finally {
       setGenerating(false);
       setGenerationProgress(null);
+    }
+  }
+
+  async function handleRegenerateSingleItem(type: 'mcq' | 'short' | 'long', index: number) {
+    if (replacingTarget || generating) return;
+    setErrorMsg(null);
+    setReplacingTarget({ type, index });
+
+    const fbiseExclusionClause =
+      board === 'fbise_nbf'
+        ? buildFbiseExclusionPromptBlock(board, grade, subject, selectedChapters)
+        : undefined;
+
+    const avoidPrompts =
+      type === 'mcq'
+        ? questions.slice(-45).map((q) => q.prompt.slice(0, 120)).filter(Boolean)
+        : type === 'short'
+          ? shortQuestions
+              .slice(-30)
+              .flatMap((q) => [q.prompt.slice(0, 110), ...(q.orPrompt ? [q.orPrompt.slice(0, 110)] : [])])
+              .filter(Boolean)
+          : longQuestions
+              .slice(-20)
+              .flatMap((q) => [q.prompt.slice(0, 110), ...(q.orPrompt ? [q.orPrompt.slice(0, 110)] : [])])
+              .filter(Boolean);
+
+    try {
+      const targetShort = type === 'short' ? shortQuestions[index] : undefined;
+      const targetLong = type === 'long' ? longQuestions[index] : undefined;
+      const res = await generateMCQsFromServer({
+        board,
+        grade,
+        subject,
+        topic: topic.trim(),
+        selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
+        syllabusChapters: visibleChapters,
+        difficulty,
+        questionCount: type === 'mcq' ? 1 : 0,
+        shortQuestionCount: type === 'short' ? 1 : 0,
+        longQuestionCount: type === 'long' ? 1 : 0,
+        includeShortOr: targetShort?.orPrompt !== undefined,
+        includeLongOr: targetLong?.orPrompt !== undefined,
+        shortMarks: targetShort?.marks ?? marksPerShort,
+        longMarks: targetLong?.marks ?? marksPerLong,
+        ...(fbiseExclusionClause ? { fbiseExclusionClause } : {}),
+        ...(avoidPrompts.length > 0 ? { avoidPrompts } : {}),
+      });
+
+      if (type === 'mcq') {
+        const replacement = res.questions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement MCQ. Please try again.');
+        }
+        setQuestions((prev) => prev.map((item, i) => (i === index ? replacement : item)));
+      } else if (type === 'short') {
+        const replacement = res.shortQuestions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement Short Question. Please try again.');
+        }
+        setShortQuestions((prev) =>
+          prev.map((item, i) =>
+            i === index ? { ...replacement, marks: item.marks || replacement.marks } : item,
+          ),
+        );
+      } else {
+        const replacement = res.longQuestions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement Long Question. Please try again.');
+        }
+        setLongQuestions((prev) =>
+          prev.map((item, i) =>
+            i === index ? { ...replacement, marks: item.marks || replacement.marks } : item,
+          ),
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to replace this question. Please try again.',
+      );
+    } finally {
+      setReplacingTarget(null);
     }
   }
 
@@ -416,6 +585,55 @@ export function TestGeneratorPanel({
         (paperHeaderStyle === 'apsacs_official'
           ? 'Army Public Schools & Colleges System'
           : '');
+
+      if (editingTest) {
+        await updateMCQTestContent(editingTest.id, {
+          title: title.trim() || `${grade} ${subject} Assessment`,
+          board,
+          schoolName: effectiveSchoolName,
+          examLabel: examLabel.trim(),
+          paperDate: paperDate.trim(),
+          grade,
+          subject,
+          topic: topic.trim(),
+          difficulty,
+          durationMinutes,
+          marksPerQuestion,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
+          questions,
+          shortQuestions,
+          longQuestions,
+          shortChoiceNote: shortChoiceNote.trim(),
+          longChoiceNote: longChoiceNote.trim(),
+          sectionATimeMinutes,
+          patternLabel,
+          isActive: publishToStudents,
+          scheduledReleaseAt: scheduledIso,
+          scheduledEndAt: scheduledEndIso,
+          allowedGrades: effectiveAllowedGrades,
+        });
+
+        const summaryParts: string[] = [];
+        if (questions.length > 0) summaryParts.push(`${questions.length} MCQs`);
+        if (shortQuestions.length > 0) summaryParts.push(`${shortQuestions.length} Short`);
+        if (longQuestions.length > 0) summaryParts.push(`${longQuestions.length} Long`);
+        setSuccessMsg(
+          `Saved changes to "${title.trim() || editingTest.title}" (${summaryParts.join(' + ')}).`,
+        );
+        loadedEditIdRef.current = null;
+        setQuestions([]);
+        setShortQuestions([]);
+        setLongQuestions([]);
+        setTitle('');
+        setSelectedChapters([]);
+        setTopic('');
+        setScheduledReleaseAt('');
+        setScheduledEndAt('');
+        onPublished?.();
+        return;
+      }
+
       const createdTest = await publishMCQTest({
         title: title.trim() || `${grade} ${subject} Assessment`,
         board,
@@ -428,6 +646,8 @@ export function TestGeneratorPanel({
         difficulty,
         durationMinutes,
         marksPerQuestion,
+        negativeMarking,
+        negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
         questions,
         shortQuestions,
         longQuestions,
@@ -435,7 +655,7 @@ export function TestGeneratorPanel({
         longChoiceNote: longChoiceNote.trim(),
         sectionATimeMinutes,
         patternLabel,
-        deliveryMode: creatorRole === 'admin' ? deliveryMode : 'inherit',
+        deliveryMode,
         isActive: publishToStudents,
         scheduledReleaseAt: scheduledIso,
         scheduledEndAt: scheduledEndIso,
@@ -471,12 +691,13 @@ export function TestGeneratorPanel({
       const summaryLabel = summaryParts.join(' + ');
       const classLabel = effectiveAllowedGrades.join(', ');
 
+      const negNote = negativeMarking ? ` · Negative Marking: -${negativeMarksPerWrong}/wrong` : '';
       setSuccessMsg(
         !publishToStudents
-          ? `Saved "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) as Paused / Print-Only (hidden from students).`
+          ? `Saved "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) as Paused / Print-Only (hidden from students).`
           : scheduledIso
-            ? `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) for ${classLabel} — Starts ${new Date(scheduledIso).toLocaleString()}${scheduledEndIso ? `, closes ${new Date(scheduledEndIso).toLocaleString()}` : ''}.`
-            : `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) for ${classLabel}${scheduledEndIso ? ` — Active until ${new Date(scheduledEndIso).toLocaleString()}` : ' — Active immediately'}.`,
+            ? `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) for ${classLabel} — Starts ${new Date(scheduledIso).toLocaleString()}${scheduledEndIso ? `, closes ${new Date(scheduledEndIso).toLocaleString()}` : ''}.`
+            : `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) for ${classLabel}${scheduledEndIso ? ` — Active until ${new Date(scheduledEndIso).toLocaleString()}` : ' — Active immediately'}.`,
       );
       setQuestions([]);
       setShortQuestions([]);
@@ -494,12 +715,9 @@ export function TestGeneratorPanel({
     }
   }
 
-  const effectiveModeLabel =
-    (creatorRole === 'admin' && deliveryMode !== 'inherit'
-      ? deliveryMode
-      : systemSettings.resultMode) === 'instant'
-      ? 'Instant Result & Explanation'
-      : 'Admin Controlled Result Release';
+  const effectiveResolvedMode =
+    deliveryMode !== 'inherit' ? deliveryMode : systemSettings.resultMode;
+  const effectiveModeLabel = getResultModeShortLabel(effectiveResolvedMode);
 
   const generateButtonSummary = (() => {
     const parts: string[] = [];
@@ -521,7 +739,37 @@ export function TestGeneratorPanel({
   })();
 
   return (
-    <div className="space-y-6">
+    <div ref={panelRootRef} className="space-y-6">
+      {editingTest && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+              <Pencil className="w-3.5 h-3.5" />
+              Editing Published Paper ({editingTest.grade} · {editingTest.subject})
+            </div>
+            <p className="text-xs text-amber-800 mt-0.5">
+              Edit any question, option, correct answer, or click <strong>Replace with AI</strong> below, then click <strong>Save Updated Paper</strong>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              loadedEditIdRef.current = null;
+              setQuestions([]);
+              setShortQuestions([]);
+              setLongQuestions([]);
+              setTitle('');
+              setErrorMsg(null);
+              onCancelEdit?.();
+            }}
+            className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            Cancel Edit
+          </button>
+        </div>
+      )}
+
       {/* Configuration Card */}
       <div className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-200">
@@ -544,44 +792,61 @@ export function TestGeneratorPanel({
           <label className="block text-xs font-semibold text-slate-700 mb-2">
             Examination Board / Textbook Syllabus
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {EXAM_BOARDS.map((b) => {
-              const isSelected = board === b.value;
-              return (
-                <button
-                  key={b.value}
-                  type="button"
-                  onClick={() => {
-                    setBoard(b.value);
-                    setSelectedChapters([]);
-                    setTopic('');
-                    setPaperHeaderStyle((prev) => {
-                      if (prev === 'apsacs_official') return prev;
-                      return b.value === 'fbise_nbf' ? 'fbise_official' : 'standard';
-                    });
-                    applyPatternToForm(b.value, grade, subject, patternMode);
-                  }}
-                  className={`text-left px-4 py-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                    isSelected
-                      ? 'bg-blue-50 border-blue-700 text-blue-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <div>
-                    <div className="text-sm font-semibold">{b.shortLabel}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{b.label}</div>
-                  </div>
-                  <span
-                    className={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
-                      isSelected ? 'border-blue-700' : 'border-slate-400'
+          {isRestrictedBoard ? (
+            <div className="px-4 py-3 rounded-lg border border-blue-200 bg-blue-50/70 text-blue-950 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">{getBoardEditionLabel(activeBoardEdition)}</div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  {activeBoardEdition === 'punjab_ptb'
+                    ? 'Punjab Board (BISE · PTB / PCTB) exclusive edition — all papers & chapters follow Punjab Textbook Board.'
+                    : 'Federal Board (FBISE · National Book Foundation — NBF) exclusive edition — all papers & chapters follow FBISE syllabus.'}
+                </div>
+              </div>
+              <span className="px-2.5 py-1 text-[11px] font-bold bg-white border border-blue-200 text-blue-800 rounded shrink-0">
+                Board Locked
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {EXAM_BOARDS.map((b) => {
+                const isSelected = board === b.value;
+                return (
+                  <button
+                    key={b.value}
+                    type="button"
+                    onClick={() => {
+                      setBoard(b.value);
+                      setSelectedChapters([]);
+                      setTopic('');
+                      setPaperHeaderStyle((prev) => {
+                        if (b.value === 'punjab_ptb') return prev === 'apsacs_official' ? 'standard' : prev;
+                        if (prev === 'apsacs_official') return prev;
+                        return 'fbise_official';
+                      });
+                      applyPatternToForm(b.value, grade, subject, patternMode);
+                    }}
+                    className={`text-left px-4 py-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'bg-blue-50 border-blue-700 text-blue-950'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    {isSelected && <span className="w-2 h-2 rounded-full bg-blue-700" />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <div>
+                      <div className="text-sm font-semibold">{b.shortLabel}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{b.label}</div>
+                    </div>
+                    <span
+                      className={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
+                        isSelected ? 'border-blue-700' : 'border-slate-400'
+                      }`}
+                    >
+                      {isSelected && <span className="w-2 h-2 rounded-full bg-blue-700" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Official Federal Board (FBISE / APSACS Unified) Pattern Selector + Auto-Synced Breakdown */}
@@ -686,13 +951,13 @@ export function TestGeneratorPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 mb-5">
           <div className="lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Class / Grade
+              Class / Grade {editingTest ? '(Locked while editing)' : ''}
             </label>
             <select
               value={effectiveLockedGrade ?? grade}
-              disabled={Boolean(effectiveLockedGrade)}
+              disabled={Boolean(effectiveLockedGrade) || Boolean(editingTest)}
               onChange={(e) => {
-                if (effectiveLockedGrade) return;
+                if (effectiveLockedGrade || editingTest) return;
                 const nextGrade = e.target.value as GradeLevel;
                 setGrade(nextGrade);
                 setAllowedGrades([nextGrade]);
@@ -712,18 +977,20 @@ export function TestGeneratorPanel({
 
           <div className="lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Subject
+              Subject {editingTest ? '(Locked while editing)' : ''}
             </label>
             <select
               value={subject}
+              disabled={Boolean(editingTest)}
               onChange={(e) => {
+                if (editingTest) return;
                 const nextSubject = e.target.value as SubjectName;
                 setSubject(nextSubject);
                 setSelectedChapters([]);
                 setTopic('');
                 applyPatternToForm(board, grade, nextSubject, patternMode);
               }}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-700"
             >
               {SUBJECT_GROUPS.map((group) => (
                 <optgroup key={group.label} label={group.label}>
@@ -1126,24 +1393,26 @@ export function TestGeneratorPanel({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                FBISE Official Header
+                {board === 'punjab_ptb' ? 'Punjab Board Official (OMR)' : 'FBISE Official Header'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPaperHeaderStyle('apsacs_official');
-                  if (!examLabel.trim()) {
-                    setExamLabel('Pre-Board Examination (Cold & Warm Region)');
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                  paperHeaderStyle === 'apsacs_official'
-                    ? 'bg-emerald-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                APSACS Monogram &amp; First Page
-              </button>
+              {board !== 'punjab_ptb' && activeBoardEdition !== 'punjab_ptb' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaperHeaderStyle('apsacs_official');
+                    if (!examLabel.trim()) {
+                      setExamLabel('Pre-Board Examination (Cold & Warm Region)');
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    paperHeaderStyle === 'apsacs_official'
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  APSACS Monogram &amp; First Page
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1430,24 +1699,102 @@ export function TestGeneratorPanel({
               </p>
             </div>
 
-            {creatorRole === 'admin' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Result &amp; Answer Check Mode
+              </label>
+              <select
+                value={deliveryMode}
+                disabled={Boolean(editingTest)}
+                onChange={(e) => setDeliveryMode(e.target.value as TestDeliveryOverride)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-600"
+              >
+                <option value="inherit">
+                  Follow Global Admin Setting ({getResultModeShortLabel(systemSettings.resultMode)})
+                </option>
+                <option value="instant">Option 1: Instant Result (After Submit)</option>
+                <option value="admin_review">Option 2: Admin Controlled Release (Later)</option>
+                <option value="instant_per_question">
+                  Option 3: Live Check on Next (Red Wrong / Green Right)
+                </option>
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {effectiveResolvedMode === 'instant_per_question'
+                  ? 'Pressing Next locks each MCQ and shows Red (Wrong) / Green (Right) immediately; wrong picks stay wrong in final score.'
+                  : effectiveResolvedMode === 'admin_review'
+                    ? 'Scores stay held until Admin/Teacher releases results.'
+                    : 'Final score and status appear right after submitting the test.'}
+              </p>
+            </div>
+          </div>
+
+          {/* Negative Marking Configuration */}
+          <div className={`p-3.5 rounded-lg border transition-colors ${negativeMarking ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Result Release Mode (Admin Control)
-                </label>
-                <select
-                  value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as TestDeliveryOverride)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="inherit">
-                    Follow Global Admin Setting ({systemSettings.resultMode === 'instant' ? 'Option 1: Instant' : 'Option 2: Admin Review'})
-                  </option>
-                  <option value="instant">Option 1: Force Instant Result</option>
-                  <option value="admin_review">Option 2: Force Admin Controlled Release</option>
-                </select>
+                <div className="text-xs font-bold text-slate-900">
+                  Negative Marking on Wrong MCQ Answers (Publish Option)
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                  {negativeMarking ? (
+                    <>
+                      <strong className="text-emerald-700">Correct: +{marksPerQuestion}</strong> ·{' '}
+                      <strong className="text-rose-700">Wrong: -{negativeMarksPerWrong}</strong> ·{' '}
+                      <strong className="text-slate-700">Unanswered: 0</strong>{' '}
+                      <span className="text-slate-500">
+                        (e.g. 25 Right + 25 Wrong = {Math.round((25 * marksPerQuestion - 25 * negativeMarksPerWrong) * 100) / 100} Marks)
+                      </span>
+                    </>
+                  ) : (
+                    <>No marks deducted for wrong answers (Correct: +{marksPerQuestion}, Wrong: 0, Skipped: 0).</>
+                  )}
+                </p>
               </div>
-            )}
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="inline-flex p-0.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setNegativeMarking(false)}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                      !negativeMarking
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    No Negative Marking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNegativeMarking(true);
+                      if (negativeMarksPerWrong <= 0) setNegativeMarksPerWrong(1);
+                    }}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                      negativeMarking
+                        ? 'bg-rose-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Yes (−{negativeMarksPerWrong}/Wrong)
+                  </button>
+                </div>
+
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Negative marks deducted per wrong MCQ"
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500 tabular-nums"
+                  >
+                    <option value={0.25}>-0.25 / Wrong</option>
+                    <option value={0.5}>-0.5 / Wrong</option>
+                    <option value={1}>-1 / Wrong (Standard)</option>
+                    <option value={2}>-2 / Wrong</option>
+                  </select>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1509,6 +1856,12 @@ export function TestGeneratorPanel({
       {/* Generated Question Review & Publish Form */}
       {hasAnyPaperContent && (
         <form onSubmit={handlePublish} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+          <div className="px-3.5 py-2.5 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              <strong>Review &amp; Edit Before Saving:</strong> Click inside any question, option, correct answer radio button, or marks box to change it directly — or press <strong>Replace with AI</strong> on any single question to swap only that question.
+            </span>
+          </div>
+
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200">
             <div className="flex-1">
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1525,6 +1878,35 @@ export function TestGeneratorPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {editingTest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadedEditIdRef.current = null;
+                    setQuestions([]);
+                    setShortQuestions([]);
+                    setLongQuestions([]);
+                    setTitle('');
+                    setErrorMsg(null);
+                    onCancelEdit?.();
+                  }}
+                  className="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+
+              {questions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowFourSetsModal(true)}
+                  className="px-4 py-2.5 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Layers className="w-4 h-4" />
+                  4 MCQ Sets (A / B / C / D)
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowPrintModal(true)}
@@ -1539,10 +1921,69 @@ export function TestGeneratorPanel({
                 disabled={publishing}
                 className="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                {publishing ? 'Publishing...' : `Publish Paper (${publishButtonSummary})`}
+                {publishing
+                  ? editingTest
+                    ? 'Saving Changes...'
+                    : 'Publishing...'
+                  : editingTest
+                    ? `Save Updated Paper (${publishButtonSummary})`
+                    : `Publish Paper (${publishButtonSummary})`}
               </button>
             </div>
           </div>
+
+          {questions.length > 0 && (
+            <div className={`px-4 py-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${negativeMarking ? 'bg-rose-50 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="text-xs">
+                <span className="font-bold text-slate-900">Negative Marking Setting Before Publishing: </span>
+                <span className="text-slate-700 tabular-nums">
+                  {negativeMarking
+                    ? `Enabled (+${marksPerQuestion} Right, -${negativeMarksPerWrong} Wrong, 0 Skipped — 25 Right + 25 Wrong = ${Math.round((25 * marksPerQuestion - 25 * negativeMarksPerWrong) * 100) / 100})`
+                    : `Disabled (+${marksPerQuestion} Right, 0 Wrong, 0 Skipped)`}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setNegativeMarking(false)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                    !negativeMarking
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  No Negative Marking
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNegativeMarking(true);
+                    if (negativeMarksPerWrong <= 0) setNegativeMarksPerWrong(1);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                    negativeMarking
+                      ? 'bg-rose-700 border-rose-700 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-rose-50'
+                  }`}
+                >
+                  Apply Negative (-{negativeMarksPerWrong}/Wrong)
+                </button>
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Penalty per wrong answer"
+                    className="px-2 py-1 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-md tabular-nums"
+                  >
+                    <option value={0.25}>-0.25</option>
+                    <option value={0.5}>-0.5</option>
+                    <option value={1}>-1</option>
+                    <option value={2}>-2</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Section A: MCQs */}
           {questions.length > 0 && (
@@ -1562,14 +2003,33 @@ export function TestGeneratorPanel({
                         <span aria-hidden="true">·</span>
                         <span>{q.topicTag || subject}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveQuestion(qIdx)}
-                        className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Remove
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={replacingTarget !== null || generating}
+                          onClick={() => void handleRegenerateSingleItem('mcq', qIdx)}
+                          className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              replacingTarget?.type === 'mcq' && replacingTarget.index === qIdx
+                                ? 'animate-spin'
+                                : ''
+                            }`}
+                          />
+                          {replacingTarget?.type === 'mcq' && replacingTarget.index === qIdx
+                            ? 'Replacing...'
+                            : 'Replace with AI'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveQuestion(qIdx)}
+                          className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      </div>
                     </div>
 
                     <textarea
@@ -1696,6 +2156,23 @@ export function TestGeneratorPanel({
                           </label>
                           <button
                             type="button"
+                            disabled={replacingTarget !== null || generating}
+                            onClick={() => void handleRegenerateSingleItem('short', idx)}
+                            className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                replacingTarget?.type === 'short' && replacingTarget.index === idx
+                                  ? 'animate-spin'
+                                  : ''
+                              }`}
+                            />
+                            {replacingTarget?.type === 'short' && replacingTarget.index === idx
+                              ? 'Replacing...'
+                              : 'Replace with AI'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleRemoveShortQuestion(idx)}
                             className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -1819,6 +2296,23 @@ export function TestGeneratorPanel({
                           </label>
                           <button
                             type="button"
+                            disabled={replacingTarget !== null || generating}
+                            onClick={() => void handleRegenerateSingleItem('long', idx)}
+                            className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                replacingTarget?.type === 'long' && replacingTarget.index === idx
+                                  ? 'animate-spin'
+                                  : ''
+                              }`}
+                            />
+                            {replacingTarget?.type === 'long' && replacingTarget.index === idx
+                              ? 'Replacing...'
+                              : 'Replace with AI'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleRemoveLongQuestion(idx)}
                             className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -1893,6 +2387,8 @@ export function TestGeneratorPanel({
           sectionATimeMinutes={sectionATimeMinutes}
           patternLabel={patternLabel}
           marksPerQuestion={marksPerQuestion}
+          negativeMarking={negativeMarking}
+          negativeMarksPerWrong={negativeMarking ? negativeMarksPerWrong : 0}
           questions={questions}
           shortQuestions={shortQuestions}
           longQuestions={longQuestions}
@@ -1919,6 +2415,45 @@ export function TestGeneratorPanel({
             }).catch(() => {});
           }}
           onClose={() => setShowPrintModal(false)}
+        />
+      )}
+
+      {showFourSetsModal && questions.length > 0 && (
+        <McqFourSetsModal
+          title={title.trim() || `${grade} ${subject} Objective MCQs`}
+          board={board}
+          schoolName={schoolName.trim()}
+          examLabel={examLabel.trim()}
+          paperDate={paperDate.trim()}
+          patternLabel={patternLabel}
+          grade={grade}
+          subject={subject}
+          durationMinutes={sectionATimeMinutes || durationMinutes}
+          marksPerQuestion={marksPerQuestion}
+          negativeMarking={negativeMarking}
+          negativeMarksPerWrong={negativeMarking ? negativeMarksPerWrong : 0}
+          questions={questions}
+          defaultPaperStyle={paperHeaderStyle}
+          onExportAction={(format, exportedTitle) => {
+            if (creatorRole !== 'teacher') return;
+            const teacherEmail = firebaseUser?.email || userProfile?.email || '';
+            if (!teacherEmail) return;
+            void recordTeacherActivity({
+              teacherId: creatorUid,
+              teacherName: creatorName,
+              teacherEmail,
+              action: format === 'pdf' ? 'pdf_downloaded' : 'word_downloaded',
+              paperTitle: exportedTitle || `${grade} ${subject} MCQs (Sets A-D)`,
+              grade,
+              subject,
+              board,
+              mcqCount: questions.length,
+              shortCount: 0,
+              longCount: 0,
+              testId: editingTest?.id ?? '',
+            }).catch(() => {});
+          }}
+          onClose={() => setShowFourSetsModal(false)}
         />
       )}
     </div>

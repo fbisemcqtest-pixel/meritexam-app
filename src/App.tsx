@@ -5,7 +5,13 @@ import { PortalGateway } from './components/PortalGateway';
 import { RoleAuthPortal } from './components/RoleAuthPortal';
 import { StudentDashboard } from './components/StudentDashboard';
 import { TeacherDashboard } from './components/TeacherDashboard';
-import { getActiveEditionClass, getEditionLabel } from './config/appEdition';
+import {
+  getActiveEditionBoard,
+  getActiveEditionClass,
+  getBoardEditionLabel,
+  getEditionLabel,
+  isBoardRestricted,
+} from './config/appEdition';
 import { UserRole } from './types';
 
 function AppContent() {
@@ -14,14 +20,19 @@ function AppContent() {
   const [selectedPortal, setSelectedPortal] = useState<UserRole | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const activeEdition = getActiveEditionClass();
+  const activeBoard = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoard);
 
   useEffect(() => {
+    const boardPart = isRestrictedBoard ? `${getBoardEditionLabel(activeBoard)} ` : '';
     if (activeEdition === 'All') {
-      document.title = 'MeritExam — Academic MCQ Examination Portal';
+      document.title = isRestrictedBoard
+        ? `MeritExam — ${getBoardEditionLabel(activeBoard)} All-Classes Examination Portal`
+        : 'MeritExam — Academic MCQ Examination Portal';
     } else {
-      document.title = `MeritExam — ${getEditionLabel(activeEdition)} Examination Portal`;
+      document.title = `MeritExam — ${boardPart}${getEditionLabel(activeEdition)} Examination Portal`;
     }
-  }, [activeEdition]);
+  }, [activeEdition, activeBoard, isRestrictedBoard]);
 
   useEffect(() => {
     if (firebaseUser && isAdmin && (selectedPortal === 'admin' || selectedPortal === null)) {

@@ -33,6 +33,7 @@ import {
   TestAttempt,
   TestDeliveryOverride,
   UserRole,
+  calculateMcqNetMarks,
   isSingleStudentGrade,
 } from '../types';
 
@@ -420,6 +421,8 @@ export async function publishMCQTest(input: {
   difficulty: DifficultyTier;
   durationMinutes: number;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   questions: MCQQuestion[];
   shortQuestions?: SubjectiveQuestion[];
   longQuestions?: SubjectiveQuestion[];
@@ -476,6 +479,13 @@ export async function publishMCQTest(input: {
     Number.isFinite(cleanMarks) && cleanMarks >= 0.25 && cleanMarks <= 10
       ? Math.round(cleanMarks * 100) / 100
       : 1;
+  const negativeMarking = Boolean(input.negativeMarking);
+  const cleanPenalty = Number(input.negativeMarksPerWrong);
+  const negativeMarksPerWrong = negativeMarking
+    ? Number.isFinite(cleanPenalty) && cleanPenalty >= 0 && cleanPenalty <= 10
+      ? Math.round(cleanPenalty * 100) / 100
+      : 1
+    : 0;
   const testDoc: MCQTest = {
     id,
     title: input.title.trim().slice(0, MAX_TITLE_LENGTH) || `${input.grade} ${input.subject} Assessment`,
@@ -490,6 +500,15 @@ export async function publishMCQTest(input: {
     durationMinutes: Math.min(Math.max(Math.round(input.durationMinutes), 1), 180),
     questionCount: cleanQuestions.length,
     marksPerQuestion,
+    ...(negativeMarking
+      ? {
+          negativeMarking: true,
+          negativeMarksPerWrong,
+        }
+      : {
+          negativeMarking: false,
+          negativeMarksPerWrong: 0,
+        }),
     questions: cleanQuestions,
     ...(cleanShortQuestions.length > 0
       ? {
@@ -527,6 +546,141 @@ export async function publishMCQTest(input: {
   return testDoc;
 }
 
+export async function updateMCQTestContent(
+  testId: string,
+  input: {
+    title: string;
+    board?: ExamBoard;
+    schoolName?: string;
+    examLabel?: string;
+    paperDate?: string;
+    grade: GradeLevel;
+    subject: SubjectName;
+    topic: string;
+    difficulty: DifficultyTier;
+    durationMinutes: number;
+    marksPerQuestion?: number;
+    negativeMarking?: boolean;
+    negativeMarksPerWrong?: number;
+    questions: MCQQuestion[];
+    shortQuestions?: SubjectiveQuestion[];
+    longQuestions?: SubjectiveQuestion[];
+    shortChoiceNote?: string;
+    longChoiceNote?: string;
+    sectionATimeMinutes?: number;
+    patternLabel?: string;
+    isActive: boolean;
+    scheduledReleaseAt: string;
+    scheduledEndAt?: string;
+    allowedGrades?: GradeLevel[];
+  },
+): Promise<void> {
+  const cleanQuestions = input.questions.slice(0, 200).map((q) => ({
+    prompt: q.prompt.trim(),
+    options: [
+      (q.options?.[0] ?? '').trim(),
+      (q.options?.[1] ?? '').trim(),
+      (q.options?.[2] ?? '').trim(),
+      (q.options?.[3] ?? '').trim(),
+    ] as [string, string, string, string],
+    correctIndex:
+      typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+        ? Math.floor(q.correctIndex)
+        : 0,
+    explanation: (q.explanation ?? '').trim(),
+    topicTag: (q.topicTag ?? '').trim(),
+  }));
+
+  const sanitizeSubjList = (list: SubjectiveQuestion[] | undefined, max: number) =>
+    (list ?? []).slice(0, max).map((item) => {
+      const cleanOrPrompt = (item.orPrompt ?? '').trim();
+      const cleanOrAnswer = (item.orSuggestedAnswer ?? '').trim();
+      return {
+        prompt: item.prompt.trim(),
+        suggestedAnswer: (item.suggestedAnswer ?? '').trim(),
+        marks: item.marks,
+        topicTag: (item.topicTag ?? '').trim(),
+        ...(cleanOrPrompt ? { orPrompt: cleanOrPrompt } : {}),
+        ...(cleanOrPrompt && cleanOrAnswer ? { orSuggestedAnswer: cleanOrAnswer } : {}),
+      };
+    });
+
+  const cleanShortQuestions = sanitizeSubjList(input.shortQuestions, 50);
+  const cleanLongQuestions = sanitizeSubjList(input.longQuestions, 25);
+  const cleanShortChoiceNote = (input.shortChoiceNote ?? '').trim().slice(0, 200);
+  const cleanLongChoiceNote = (input.longChoiceNote ?? '').trim().slice(0, 200);
+  const cleanPatternLabel = (input.patternLabel ?? '').trim().slice(0, 120);
+  const cleanSchoolName = (input.schoolName ?? '').trim().slice(0, 140);
+  const cleanExamLabel = (input.examLabel ?? '').trim().slice(0, 80);
+  const cleanPaperDate = (input.paperDate ?? '').trim().slice(0, 40);
+  const cleanScheduledEndAt = (input.scheduledEndAt ?? '').trim().slice(0, 64);
+
+  const rawAllowedGrades = Array.isArray(input.allowedGrades)
+    ? Array.from(new Set(input.allowedGrades.filter((g): g is GradeLevel => GRADES.includes(g))))
+    : [];
+  const cleanAllowedGrades: GradeLevel[] =
+    rawAllowedGrades.length > 0 ? rawAllowedGrades.slice(0, 4) : [input.grade];
+
+  const cleanMarks = Number(input.marksPerQuestion);
+  const marksPerQuestion =
+    Number.isFinite(cleanMarks) && cleanMarks >= 0.25 && cleanMarks <= 10
+      ? Math.round(cleanMarks * 100) / 100
+      : 1;
+  const negativeMarking = Boolean(input.negativeMarking);
+  const cleanPenalty = Number(input.negativeMarksPerWrong);
+  const negativeMarksPerWrong = negativeMarking
+    ? Number.isFinite(cleanPenalty) && cleanPenalty >= 0 && cleanPenalty <= 10
+      ? Math.round(cleanPenalty * 100) / 100
+      : 1
+    : 0;
+
+  const trimmedTitle = input.title.trim().slice(0, MAX_TITLE_LENGTH);
+  const safeTitle =
+    trimmedTitle.length >= 3 ? trimmedTitle : `${input.grade} ${input.subject} Assessment`;
+
+  const updatePayload: Record<string, unknown> = {
+    title: safeTitle,
+    ...(input.board ? { board: input.board } : {}),
+    schoolName: cleanSchoolName,
+    examLabel: cleanExamLabel,
+    paperDate: cleanPaperDate,
+    topic: input.topic.trim().slice(0, MAX_TOPIC_LENGTH),
+    difficulty: input.difficulty,
+    durationMinutes: Math.min(Math.max(Math.round(input.durationMinutes), 1), 180),
+    questionCount: cleanQuestions.length,
+    marksPerQuestion,
+    negativeMarking,
+    negativeMarksPerWrong,
+    questions: cleanQuestions,
+    shortQuestionCount: cleanShortQuestions.length,
+    shortQuestions: cleanShortQuestions,
+    shortChoiceNote: cleanShortChoiceNote,
+    longQuestionCount: cleanLongQuestions.length,
+    longQuestions: cleanLongQuestions,
+    longChoiceNote: cleanLongChoiceNote,
+    patternLabel: cleanPatternLabel,
+    isActive: input.isActive,
+    scheduledReleaseAt: input.scheduledReleaseAt.trim().slice(0, 64),
+    scheduledEndAt: cleanScheduledEndAt,
+    allowedGrades: cleanAllowedGrades,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (
+    typeof input.sectionATimeMinutes === 'number' &&
+    Number.isFinite(input.sectionATimeMinutes) &&
+    input.sectionATimeMinutes >= 1
+  ) {
+    updatePayload.sectionATimeMinutes = Math.min(Math.max(Math.round(input.sectionATimeMinutes), 1), 120);
+  }
+
+  try {
+    await updateDoc(doc(db, 'tests', testId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tests/${testId}`);
+  }
+}
+
 export async function toggleTestActiveStatus(testId: string, isActive: boolean): Promise<void> {
   try {
     await updateDoc(doc(db, 'tests', testId), {
@@ -546,6 +700,8 @@ export async function updateTestScheduleAndAccess(
     scheduledEndAt: string;
     allowedGrades: GradeLevel[];
     fallbackGrade: GradeLevel;
+    negativeMarking?: boolean;
+    negativeMarksPerWrong?: number;
   },
 ): Promise<void> {
   const validGrades = Array.from(
@@ -554,14 +710,26 @@ export async function updateTestScheduleAndAccess(
   const safeAllowedGrades: GradeLevel[] =
     validGrades.length > 0 ? validGrades.slice(0, 4) : [patch.fallbackGrade];
 
+  const updatePayload: Record<string, unknown> = {
+    isActive: patch.isActive,
+    scheduledReleaseAt: patch.scheduledReleaseAt.trim().slice(0, 64),
+    scheduledEndAt: patch.scheduledEndAt.trim().slice(0, 64),
+    allowedGrades: safeAllowedGrades,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof patch.negativeMarking === 'boolean') {
+    updatePayload.negativeMarking = patch.negativeMarking;
+    const rawPenalty = Number(patch.negativeMarksPerWrong);
+    updatePayload.negativeMarksPerWrong = patch.negativeMarking
+      ? Number.isFinite(rawPenalty) && rawPenalty >= 0 && rawPenalty <= 10
+        ? Math.round(rawPenalty * 100) / 100
+        : 1
+      : 0;
+  }
+
   try {
-    await updateDoc(doc(db, 'tests', testId), {
-      isActive: patch.isActive,
-      scheduledReleaseAt: patch.scheduledReleaseAt.trim().slice(0, 64),
-      scheduledEndAt: patch.scheduledEndAt.trim().slice(0, 64),
-      allowedGrades: safeAllowedGrades,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'tests', testId), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `tests/${testId}`);
   }
@@ -613,16 +781,13 @@ export async function submitTestAttempt(input: {
 }): Promise<TestAttempt> {
   const id = generateSafeId('attempt');
   const totalQuestions = input.test.questions.length;
-  let score = 0;
-  input.test.questions.forEach((q, idx) => {
-    if (input.answers[idx] === q.correctIndex) {
-      score += 1;
-    }
+  const grading = calculateMcqNetMarks({
+    answers: input.answers,
+    questions: input.test.questions,
+    marksPerQuestion: input.test.marksPerQuestion,
+    negativeMarking: input.test.negativeMarking,
+    negativeMarksPerWrong: input.test.negativeMarksPerWrong,
   });
-  const marksPerQuestion = input.test.marksPerQuestion ?? 1;
-  const obtainedMarks = Math.round(score * marksPerQuestion * 100) / 100;
-  const totalMarks = Math.round(totalQuestions * marksPerQuestion * 100) / 100;
-  const percentage = totalQuestions > 0 ? Math.round((score / totalQuestions) * 1000) / 10 : 100;
 
   const cleanShortAnswers = (input.shortAnswers ?? [])
     .slice(0, input.test.shortQuestions?.length ?? 0)
@@ -636,7 +801,8 @@ export async function submitTestAttempt(input: {
       ? input.globalSettings.resultMode
       : input.test.deliveryMode;
 
-  const isInstant = effectiveMode === 'instant';
+  const isImmediateRelease =
+    effectiveMode === 'instant' || effectiveMode === 'instant_per_question';
   const cleanTerminationReason = (input.terminationReason ?? '').trim().slice(0, 200);
 
   const attemptDoc: TestAttempt = {
@@ -652,16 +818,22 @@ export async function submitTestAttempt(input: {
     answers: input.answers.slice(0, totalQuestions),
     ...(cleanShortAnswers.length > 0 ? { shortAnswers: cleanShortAnswers } : {}),
     ...(cleanLongAnswers.length > 0 ? { longAnswers: cleanLongAnswers } : {}),
-    score,
+    score: grading.score,
     totalQuestions,
-    marksPerQuestion,
-    obtainedMarks,
-    totalMarks,
-    percentage,
+    marksPerQuestion: grading.marksPerQuestion,
+    negativeMarking: grading.negativeMarking,
+    negativeMarksPerWrong: grading.negativeMarksPerWrong,
+    obtainedMarks: grading.obtainedMarks,
+    totalMarks: grading.totalMarks,
+    percentage: grading.percentage,
     deliveryModeUsed: effectiveMode,
-    resultReleased: isInstant,
-    status: isInstant ? 'reviewed' : 'submitted',
-    releasedBy: isInstant ? 'system_instant' : '',
+    resultReleased: isImmediateRelease,
+    status: isImmediateRelease ? 'reviewed' : 'submitted',
+    releasedBy: isImmediateRelease
+      ? effectiveMode === 'instant_per_question'
+        ? 'system_live_check'
+        : 'system_instant'
+      : '',
     ...(input.autoCancelled ? { autoCancelled: true } : {}),
     ...(cleanTerminationReason ? { terminationReason: cleanTerminationReason } : {}),
     submittedAt: serverTimestamp(),

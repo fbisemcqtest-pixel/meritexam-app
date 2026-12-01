@@ -144,7 +144,9 @@ export function buildStudentPerformanceReport(input: {
       sortMs: parseRecordTimestampMs(attempt.submittedAt) ?? 0,
       obtainedMarks,
       totalMarks,
-      percentage: attempt.percentage ?? (totalMarks > 0 ? roundOne((obtainedMarks / totalMarks) * 100) : 0),
+      percentage:
+        attempt.percentage ??
+        (totalMarks > 0 ? Math.max(0, roundOne((obtainedMarks / totalMarks) * 100)) : 0),
       resultReleased: Boolean(attempt.resultReleased),
       autoCancelled: Boolean(attempt.autoCancelled),
       breakdown,
@@ -251,13 +253,13 @@ export function buildStudentPerformanceReport(input: {
     totalPossibleMarks: roundedTotalPossible,
     overallPercentage:
       roundedTotalPossible > 0
-        ? roundOne((roundedTotalObtained / roundedTotalPossible) * 100)
+        ? Math.max(0, roundOne((roundedTotalObtained / roundedTotalPossible) * 100))
         : 0,
     givenObtainedMarks: roundedGivenObtained,
     givenPossibleMarks: roundedGivenPossible,
     givenPercentage:
       roundedGivenPossible > 0
-        ? roundOne((roundedGivenObtained / roundedGivenPossible) * 100)
+        ? Math.max(0, roundOne((roundedGivenObtained / roundedGivenPossible) * 100))
         : 0,
     rows,
   };

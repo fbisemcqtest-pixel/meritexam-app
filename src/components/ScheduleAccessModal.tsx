@@ -48,6 +48,10 @@ export function ScheduleAccessModal({
     expiredNotice ? '' : isoToLocalInput(test.scheduledEndAt),
   );
   const [createFreshReTest, setCreateFreshReTest] = useState(false);
+  const [negativeMarking, setNegativeMarking] = useState(Boolean(test.negativeMarking));
+  const [negativeMarksPerWrong, setNegativeMarksPerWrong] = useState<number>(
+    test.negativeMarksPerWrong && test.negativeMarksPerWrong > 0 ? test.negativeMarksPerWrong : 1,
+  );
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -110,6 +114,8 @@ export function ScheduleAccessModal({
           difficulty: test.difficulty,
           durationMinutes: test.durationMinutes,
           marksPerQuestion: test.marksPerQuestion,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
           questions: test.questions,
           shortQuestions: test.shortQuestions,
           longQuestions: test.longQuestions,
@@ -117,7 +123,7 @@ export function ScheduleAccessModal({
           longChoiceNote: test.longChoiceNote,
           sectionATimeMinutes: test.sectionATimeMinutes,
           patternLabel: test.patternLabel,
-          deliveryMode: currentUser.role === 'admin' ? test.deliveryMode : 'inherit',
+          deliveryMode: test.deliveryMode,
           isActive,
           scheduledReleaseAt: startIso,
           scheduledEndAt: endIso,
@@ -150,6 +156,8 @@ export function ScheduleAccessModal({
           scheduledEndAt: endIso,
           allowedGrades: nextAllowedGrades,
           fallbackGrade: test.grade,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
         });
         const teacherEmail = firebaseUser?.email || userProfile?.email || '';
         if (currentUser?.role === 'teacher' && !test.isActive && isActive && teacherEmail) {
@@ -277,6 +285,40 @@ export function ScheduleAccessModal({
               })}
             </div>
           </div>
+
+          {(test.questionCount > 0 || (test.questions?.length ?? 0) > 0) && (
+            <div className={`p-3 rounded-lg border space-y-2 ${negativeMarking ? 'bg-rose-50/80 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={negativeMarking}
+                    onChange={(e) => setNegativeMarking(e.target.checked)}
+                    className="w-4 h-4 accent-rose-700"
+                  />
+                  Enable Negative Marking on Wrong MCQs
+                </label>
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Penalty marks per wrong MCQ"
+                    className="px-2 py-1 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-md tabular-nums"
+                  >
+                    <option value={0.25}>-0.25 / Wrong</option>
+                    <option value={0.5}>-0.5 / Wrong</option>
+                    <option value={1}>-1 / Wrong</option>
+                    <option value={2}>-2 / Wrong</option>
+                  </select>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 tabular-nums">
+                {negativeMarking
+                  ? `Correct: +${test.marksPerQuestion ?? 1} · Wrong: -${negativeMarksPerWrong} · Unanswered: 0`
+                  : `No negative marking (Correct: +${test.marksPerQuestion ?? 1}, Wrong: 0)`}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

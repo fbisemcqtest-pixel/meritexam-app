@@ -13,21 +13,26 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
-  CLASS_EDITIONS,
+  getActiveEditionBoard,
   getActiveEditionClass,
+  getBoardCurriculumLabel,
+  getBoardEditionLabel,
+  getBoardEditionShortBadge,
   getEditionAllowedGrades,
   getEditionLabel,
   getEditionShortBadge,
+  getVisiblePortalEditions,
+  isBoardRestricted,
+  isBuildLockedBoard,
   isBuildLockedEdition,
   isEditionRestricted,
 } from '../config/appEdition';
 import {
-  CURRICULUM_BOARD_LABEL,
   GRADE_LABELS,
   SUBJECT_GROUPS,
-  SYLLABUS_CHAPTERS,
   SubjectName,
   UserRole,
+  getSyllabusChapters,
 } from '../types';
 import { DeveloperFooter } from './DeveloperFooter';
 
@@ -107,6 +112,14 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
   const activeEdition = getActiveEditionClass();
   const buildLocked = isBuildLockedEdition();
   const isRestrictedEdition = isEditionRestricted(activeEdition);
+  const activeBoard = getActiveEditionBoard();
+  const buildLockedBoard = isBuildLockedBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoard);
+  const boardLabel = getBoardEditionLabel(activeBoard);
+  const boardBadge = getBoardEditionShortBadge(activeBoard);
+  const boardCurriculumLabel = getBoardCurriculumLabel(activeBoard);
+  const chapterCountBoard = activeBoard === 'punjab_ptb' ? 'punjab_ptb' : 'fbise_nbf';
+  const visiblePortalEditions = getVisiblePortalEditions(activeBoard);
   const visibleGrades = getEditionAllowedGrades(activeEdition);
   const editionLabel = getEditionLabel(activeEdition);
   const editionBadge = getEditionShortBadge(activeEdition);
@@ -126,6 +139,17 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
               <span className="w-2.5 h-2.5 rounded-xs bg-gradient-to-br from-blue-600 to-teal-500 shrink-0" />
               <span>MeritExam</span>
             </a>
+            {isRestrictedBoard && (
+              <span
+                className={`px-2 py-0.5 text-[11px] font-bold border rounded whitespace-nowrap ${
+                  activeBoard === 'punjab_ptb'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                }`}
+              >
+                {boardBadge}
+              </span>
+            )}
             {isRestrictedEdition && (
               <span className="px-2 py-0.5 text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200 rounded whitespace-nowrap">
                 {editionLabel}
@@ -160,12 +184,12 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isRestrictedEdition && !buildLocked && (
+            {((isRestrictedEdition && !buildLocked) || (isRestrictedBoard && !buildLockedBoard)) && (
               <a
                 href="/"
                 className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap transition-colors"
               >
-                All Classes
+                Main Portal
               </a>
             )}
             <button
@@ -187,8 +211,8 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
               <div className="lg:col-span-6 flex flex-col justify-center">
                 <p className="text-xs font-bold tracking-wide uppercase text-blue-700 mb-3">
                   {isRestrictedEdition
-                    ? `${editionLabel} · ${CURRICULUM_BOARD_LABEL}`
-                    : CURRICULUM_BOARD_LABEL}
+                    ? `${editionLabel} · ${boardCurriculumLabel}`
+                    : boardCurriculumLabel}
                 </p>
                 <h1
                   className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12] mb-5"
@@ -197,9 +221,16 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                   {isRestrictedEdition ? (
                     <>
                       <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-indigo-700 to-teal-600">
-                        {editionLabel}
+                        {isRestrictedBoard ? `${boardLabel} · ${editionLabel}` : editionLabel}
                       </span>{' '}
-                      board examination portal
+                      examination portal
+                    </>
+                  ) : isRestrictedBoard ? (
+                    <>
+                      <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-indigo-700 to-teal-600">
+                        {boardLabel}
+                      </span>{' '}
+                      all-classes examination portal
                     </>
                   ) : (
                     <>
@@ -212,17 +243,29 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                   )}
                 </h1>
                 <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-7">
-                  {isRestrictedEdition
-                    ? `Dedicated ${editionLabel} examination system covering all 20 National Book Foundation (FBISE) and Punjab Textbook Board (PTB) books—Sciences, Compulsory, and Arts & Humanities.`
-                    : (
-                      <>
-                        Select any class level (9th, 10th, 1st A, or 2nd Year) and any National Book Foundation
-                        book—<strong>Sciences</strong> (Physics, Chemistry, Biology, Math, Computer Science),{' '}
-                        <strong>Compulsory</strong> (English, Urdu, Islamiat, Pakistan Studies), or{' '}
-                        <strong>Arts &amp; Humanities</strong> (Civics, Economics, Education, History, Geography,
-                        Sociology, Psychology, General Science &amp; General Math).
-                      </>
-                    )}
+                  {activeBoard === 'fbise_nbf' ? (
+                    <>
+                      Dedicated <strong>Federal Board (FBISE · National Book Foundation — NBF)</strong>{' '}
+                      {isRestrictedEdition ? editionLabel : 'all-classes (9th, 10th, 1st A & 2nd Year)'} system covering all 20 NBF{' '}
+                      <strong>Sciences</strong>, <strong>Compulsory</strong>, and <strong>Arts &amp; Humanities</strong> books.
+                    </>
+                  ) : activeBoard === 'punjab_ptb' ? (
+                    <>
+                      Dedicated <strong>Punjab Board (BISE · Punjab Textbook Board — PTB / PCTB)</strong>{' '}
+                      {isRestrictedEdition ? editionLabel : 'all-classes (9th, 10th, 1st A & 2nd Year)'} system covering all 20 PTB{' '}
+                      <strong>Sciences</strong>, <strong>Compulsory</strong>, and <strong>Arts &amp; Humanities</strong> books.
+                    </>
+                  ) : isRestrictedEdition ? (
+                    `Dedicated ${editionLabel} examination system covering all 20 National Book Foundation (FBISE) and Punjab Textbook Board (PTB) books—Sciences, Compulsory, and Arts & Humanities.`
+                  ) : (
+                    <>
+                      Select any class level (9th, 10th, 1st A, or 2nd Year) and any National Book Foundation (FBISE) or Punjab Textbook Board (PTB)
+                      book—<strong>Sciences</strong> (Physics, Chemistry, Biology, Math, Computer Science),{' '}
+                      <strong>Compulsory</strong> (English, Urdu, Islamiat, Pakistan Studies), or{' '}
+                      <strong>Arts &amp; Humanities</strong> (Civics, Economics, Education, History, Geography,
+                      Sociology, Psychology, General Science &amp; General Math).
+                    </>
+                  )}
                 </p>
 
                 <div className="flex flex-wrap items-center gap-3 mb-7">
@@ -279,7 +322,11 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                   )}
                   <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent text-white">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-                      National Book Foundation · FBISE Syllabus
+                      {activeBoard === 'punjab_ptb'
+                        ? 'Punjab Textbook Board (PTB / PCTB) · BISE Syllabus'
+                        : activeBoard === 'fbise_nbf'
+                          ? 'National Book Foundation · FBISE Syllabus'
+                          : 'National Book Foundation (FBISE) & Punjab Board (PTB)'}
                     </p>
                     <p className="font-display text-base sm:text-lg font-bold mt-1">
                       All Sciences, Compulsory &amp; Arts / Humanities MCQ Bank
@@ -300,14 +347,26 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                   Board-Aligned Science & Math Tracks
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-                  {isRestrictedEdition
-                    ? `Federal (NBF) & Punjab (PTB) Subjects for ${editionLabel}`
-                    : 'Federal (NBF) & Punjab (PTB) Subjects Across All 4 Classes'}
+                  {activeBoard === 'fbise_nbf'
+                    ? isRestrictedEdition
+                      ? `Federal Board (FBISE · NBF) Subjects for ${editionLabel}`
+                      : 'Federal Board (FBISE · NBF) Subjects Across All 4 Classes'
+                    : activeBoard === 'punjab_ptb'
+                      ? isRestrictedEdition
+                        ? `Punjab Board (BISE · PTB / PCTB) Subjects for ${editionLabel}`
+                        : 'Punjab Board (BISE · PTB / PCTB) Subjects Across All 4 Classes'
+                      : isRestrictedEdition
+                        ? `Federal (NBF) & Punjab (PTB) Subjects for ${editionLabel}`
+                        : 'Federal (NBF) & Punjab (PTB) Subjects Across All 4 Classes'}
                 </h2>
                 <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-                  {isRestrictedEdition
-                    ? `Every chapter from ${editionLabel} National Book Foundation (FBISE) and Punjab Textbook Board (PTB / PCTB) books is mapped for instant paper creation.`
-                    : 'Every chapter from 9th, 10th, 1st A (11th), and 2nd Year (12th) National Book Foundation (FBISE) and Punjab Textbook Board (PTB / PCTB) books is mapped for instant paper creation.'}
+                  {activeBoard === 'fbise_nbf'
+                    ? `Every chapter from ${isRestrictedEdition ? editionLabel : '9th, 10th, 1st A (11th), and 2nd Year (12th)'} National Book Foundation (FBISE) books is mapped for instant paper creation.`
+                    : activeBoard === 'punjab_ptb'
+                      ? `Every chapter from ${isRestrictedEdition ? editionLabel : '9th, 10th, 1st A (11th), and 2nd Year (12th)'} Punjab Textbook Board (PTB / PCTB / PECTAA) books is mapped for instant paper creation.`
+                      : isRestrictedEdition
+                        ? `Every chapter from ${editionLabel} National Book Foundation (FBISE) and Punjab Textbook Board (PTB / PCTB) books is mapped for instant paper creation.`
+                        : 'Every chapter from 9th, 10th, 1st A (11th), and 2nd Year (12th) National Book Foundation (FBISE) and Punjab Textbook Board (PTB / PCTB) books is mapped for instant paper creation.'}
                 </p>
               </div>
               <div className="text-xs text-slate-500 font-medium">
@@ -321,7 +380,7 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
               {SUBJECT_SHOWCASE.map((item) => {
                 const totalChapters = visibleGrades.reduce(
-                  (acc, g) => acc + (SYLLABUS_CHAPTERS[g][item.subject]?.length ?? 0),
+                  (acc, g) => acc + (getSyllabusChapters(chapterCountBoard, g, item.subject)?.length ?? 0),
                   0,
                 );
                 const imgBroken = Boolean(subjectImgErrors[item.subject]);
@@ -506,8 +565,13 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                       Teacher Portal
                     </h3>
                     <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-                      Specify a class level, NBF chapter, and subject to build MCQ papers for{' '}
-                      {editionGradesSummary}, schedule start timers, and print exam sheets.
+                      Specify a class level,{' '}
+                      {activeBoard === 'punjab_ptb'
+                        ? 'PTB / PCTB chapter'
+                        : activeBoard === 'fbise_nbf'
+                          ? 'NBF chapter'
+                          : 'board textbook chapter'}
+                      , and subject to build MCQ papers for {editionGradesSummary}, schedule start timers, and print exam sheets.
                     </p>
                   </div>
                   <div className="mt-6 pt-5 border-t border-slate-100 flex items-center gap-3">
@@ -542,7 +606,7 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                     </h3>
                     <p className="text-sm text-slate-600 mt-2 leading-relaxed">
                       Verify and approve pending student and teacher accounts, select between Instant
-                      or Controlled Review modes, publish papers, and download full project backups.
+                      or Controlled Review modes, publish papers, and manage institution results.
                     </p>
                   </div>
                   <div className="mt-6 pt-5 border-t border-slate-100">
@@ -566,11 +630,14 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
               <div className="lg:col-span-7">
                 <h2 className="font-display text-2xl font-bold text-slate-900 tracking-tight mb-2">
-                  Supported Classes & Science Subjects
+                  Supported Classes &amp; Subjects
                 </h2>
                 <p className="text-sm text-slate-600 mb-6">
-                  Tests align with Federal Board (FBISE) and National Book Foundation (NBF) chapters
-                  with automated 4-option questions and verified explanations.
+                  {activeBoard === 'punjab_ptb'
+                    ? 'Tests align with Punjab Board (BISE) and Punjab Textbook Board (PTB / PCTB) chapters with automated 4-option questions and verified explanations.'
+                    : activeBoard === 'fbise_nbf'
+                      ? 'Tests align with Federal Board (FBISE) and National Book Foundation (NBF) chapters with automated 4-option questions and verified explanations.'
+                      : 'Tests align with Federal Board (FBISE · NBF) and Punjab Board (BISE · PTB / PCTB) chapters with automated 4-option questions and verified explanations.'}
                 </p>
 
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
@@ -589,7 +656,11 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                             {GRADE_LABELS[grade]}
                           </td>
                           <td className="py-3.5 px-4 text-slate-600">
-                            All 20 NBF Sciences, Compulsory &amp; Arts Books
+                            {activeBoard === 'punjab_ptb'
+                              ? 'All 20 PTB / PCTB Sciences, Compulsory & Arts Books'
+                              : activeBoard === 'fbise_nbf'
+                                ? 'All 20 NBF Sciences, Compulsory & Arts Books'
+                                : 'All 20 NBF & PTB Sciences, Compulsory & Arts Books'}
                           </td>
                           <td className="py-3.5 px-4 text-blue-700 font-medium tabular-nums">
                             4-Option MCQ
@@ -600,13 +671,13 @@ export function PortalGateway({ onSelectPortal }: PortalGatewayProps) {
                   </table>
                 </div>
 
-                {!isRestrictedEdition && (
+                {!isRestrictedEdition && !isRestrictedBoard && (
                   <div className="mt-6 bg-slate-50 border border-slate-200 rounded-xl p-5">
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3">
-                      Direct Portal Links (SSC, HSSC &amp; Class-Wise Editions)
+                      Direct Portal Links (Board-Wise, SSC, HSSC &amp; Class-Wise Editions)
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {CLASS_EDITIONS.map((ed) => (
+                      {visiblePortalEditions.map((ed) => (
                         <a
                           key={ed.queryKey}
                           href={ed.slug}

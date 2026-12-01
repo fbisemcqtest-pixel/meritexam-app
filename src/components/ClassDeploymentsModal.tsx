@@ -44,14 +44,14 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
 
   const linksSummaryText = useMemo(() => {
     const lines = [
-      'MeritExam — Portal Links (SSC, HSSC, Class-Wise & Complete)',
+      'MeritExam — Portal Links (Federal Only, Punjab Only, SSC, HSSC, Class-Wise & Complete)',
       '====================================================================',
       ...CLASS_EDITIONS.map(
         (ed, idx) =>
           `${idx + 1}. ${ed.title} / ${ed.urduTitle}\n   ${origin}${ed.slug}`,
       ),
       '',
-      'نوٹ: SSC (9th & 10th)، HSSC (1st & 2nd Year)، انفرادی کلاسز اور مکمل پورٹل کے لنکس یہاں موجود ہیں۔',
+      'نوٹ: فیڈرل بورڈ (صرف فیڈرل) اور پنجاب بورڈ (صرف پنجاب) کی چاروں کلاسز کے علیحدہ پورٹل اور ZIPs یہاں موجود ہیں۔',
     ];
     return lines.join('\n');
   }, [origin]);
@@ -69,14 +69,15 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
     setDownloadingKey(ed.queryKey);
     try {
       const idToken = await getIdToken();
-      const response = await fetch(
-        `/api/admin/export-zip?class=${encodeURIComponent(ed.queryKey)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+      const params = new URLSearchParams({
+        class: ed.queryKey,
+        board: ed.board ?? 'All',
+      });
+      const response = await fetch(`/api/admin/export-zip?${params.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
         },
-      );
+      });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to download ${ed.zipFilename}.`);
@@ -126,7 +127,7 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
                 Portal Links &amp; Separate GitHub Deployment ZIPs
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                SSC (9th &amp; 10th), HSSC (1st &amp; 2nd Year), 4 single-class editions, and 1 Complete All-Classes edition.
+                2 separate Board-Locked All-Classes ZIPs (Federal Board Only &amp; Punjab Board Only), plus SSC, HSSC, 4 single-class, and combined packages.
               </p>
             </div>
           </div>
@@ -264,11 +265,11 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
           {/* Bilingual Free Scaling Instructions */}
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 sm:p-5 space-y-2.5 text-xs text-slate-800">
             <h3 className="font-display text-sm font-bold text-amber-950">
-              How 5 Separate Deployments Multiply Your Free Quota (فری چلانے کا آسان طریقہ)
+              Separate Federal &amp; Punjab All-Classes Packages + Free Scaling (علیحدہ فیڈرل اور پنجاب زپس)
             </h3>
             <p dir="rtl" className="text-right leading-loose text-slate-800">
-              <strong>طریقہ نمبر 1 (فوری استعمال):</strong> اوپر دیے گئے 4 کلاسز کے لنکس (/9th، /10th، /1st-year، /2nd-year) اور 5واں مکمل لنک فوراً شیئر کریں—ہر لنک پر صرف اس کلاس کے طلبہ اور پیپرز کھلیں گے۔<br />
-              <strong>طریقہ نمبر 2 (4 الگ GitHub اکاؤنٹس اور 4 فری ڈومینز پر لگانا):</strong> ہر کلاس کی الگ <strong>ZIP</strong> ڈاؤن لوڈ کریں۔ ہر ZIP پہلے ہی اس ایک کلاس کے لیے لاک ہے۔ جب آپ ہر کلاس کو الگ GitHub + Vercel/Netlify ڈومین + الگ فری Firebase Spark پروجیکٹ اور الگ فری GEMINI_API_KEY پر لگائیں گے تو آپ کو <strong>4 سے 5 گنا زیادہ فری یومیہ گنجائش</strong> ملے گی اور ایک کلاس کے رش سے باقی کلاسز متاثر نہیں ہوں گی۔ ہر ZIP کے اندر مکمل رہنمائی فائل (DEPLOYMENT_GUIDE_URDU_ENGLISH.txt) بھی شامل ہے۔
+              <strong>1. دو علیحدہ All-Classes زپس (فیڈرل بمقابلہ پنجاب):</strong> پہلے دو آپشنز میں سے <strong>Federal Board Only ZIP</strong> میں چاروں کلاسز (9th، 10th، 1st Year، 2nd Year) صرف فیڈرل بورڈ (FBISE / NBF) کے لیے ہیں اور اس میں پنجاب بورڈ بالکل موجود نہیں۔ اسی طرح <strong>Punjab Board Only ZIP</strong> میں چاروں کلاسز صرف پنجاب بورڈ (BISE / PTB) کے لیے ہیں اور اس میں فیڈرل بورڈ / NBF کا کوئی تعلق نہیں۔<br />
+              <strong>2. الگ GitHub اور ڈومین پر فری Deploy:</strong> ہر ZIP پہلے سے متعلقہ بورڈ یا کلاس کے لیے لاک ہے۔ اس کو الگ GitHub ریپوزٹری + Vercel/Netlify ڈومین + الگ فری Firebase اور GEMINI_API_KEY پر لگا کر آپ بالکل الگ ویب سائٹس چلا سکتے ہیں۔ ہر ZIP میں مکمل رہنمائی فائل (DEPLOYMENT_GUIDE_URDU_ENGLISH.txt) موجود ہے۔
             </p>
           </div>
         </div>

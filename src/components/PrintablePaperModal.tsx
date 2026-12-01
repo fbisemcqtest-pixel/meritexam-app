@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileDown, FileText, Loader2, Printer, RotateCcw, Upload, X } from 'lucide-react';
+import { FileDown, FileText, Layers, Loader2, Printer, RotateCcw, Upload, X } from 'lucide-react';
 import { exportPaperToPdf, exportPaperToWord } from '../utils/paperExport';
+import { McqFourSetsModal } from './McqFourSetsModal';
 import {
   APSACS_MONOGRAM_STORAGE_KEY,
   APSACS_MONOGRAM_SVG,
@@ -25,6 +26,7 @@ import {
   SubjectName,
   SubjectiveQuestion,
 } from '../types';
+import { getActiveEditionBoard } from '../config/appEdition';
 
 interface PrintablePaperModalProps {
   title: string;
@@ -39,6 +41,8 @@ interface PrintablePaperModalProps {
   sectionATimeMinutes?: number;
   patternLabel?: string;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   questions: MCQQuestion[];
   shortQuestions?: SubjectiveQuestion[];
   longQuestions?: SubjectiveQuestion[];
@@ -75,6 +79,8 @@ export function PrintablePaperModal({
   sectionATimeMinutes,
   patternLabel = '',
   marksPerQuestion = 1,
+  negativeMarking = false,
+  negativeMarksPerWrong = 1,
   questions,
   shortQuestions = [],
   longQuestions = [],
@@ -84,15 +90,21 @@ export function PrintablePaperModal({
   onExportAction,
   onClose,
 }: PrintablePaperModalProps) {
-  const isFbiseInitial = board === 'fbise_nbf';
-  const isApsacsInitial = Boolean(
-    defaultPaperStyle === 'apsacs_official' ||
-      patternLabel?.toLowerCase().includes('apsacs') ||
-      schoolName?.toLowerCase().includes('apsacs') ||
-      schoolName?.toLowerCase().includes('army public'),
-  );
+  const activeBoardEdition = getActiveEditionBoard();
+  const isPunjabOnlyBoard = board === 'punjab_ptb' || activeBoardEdition === 'punjab_ptb';
+  const isFbiseInitial = board === 'fbise_nbf' && !isPunjabOnlyBoard;
+  const isApsacsInitial =
+    !isPunjabOnlyBoard &&
+    Boolean(
+      defaultPaperStyle === 'apsacs_official' ||
+        patternLabel?.toLowerCase().includes('apsacs') ||
+        schoolName?.toLowerCase().includes('apsacs') ||
+        schoolName?.toLowerCase().includes('army public'),
+    );
+  const resolvedDefaultStyle =
+    isPunjabOnlyBoard && defaultPaperStyle === 'apsacs_official' ? 'standard' : defaultPaperStyle;
   const initialPaperStyle: 'fbise_official' | 'apsacs_official' | 'standard' =
-    defaultPaperStyle ??
+    resolvedDefaultStyle ??
     (isApsacsInitial ? 'apsacs_official' : isFbiseInitial ? 'fbise_official' : 'standard');
   const [includeAnswerKey, setIncludeAnswerKey] = useState(false);
   const [compactLayout, setCompactLayout] = useState(true);
@@ -121,10 +133,13 @@ export function PrintablePaperModal({
   const [editLongChoiceNote, setEditLongChoiceNote] = useState(longChoiceNote);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
+  const [showFourSetsModal, setShowFourSetsModal] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [showMonogram, setShowMonogram] = useState(true);
-  const [apsacsDefaultMonogramUrl, setApsacsDefaultMonogramUrl] = useState<string>(
-    () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(APSACS_MONOGRAM_SVG)}`,
+  const [apsacsDefaultMonogramUrl, setApsacsDefaultMonogramUrl] = useState<string>(() =>
+    isPunjabOnlyBoard || !APSACS_MONOGRAM_SVG
+      ? ''
+      : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(APSACS_MONOGRAM_SVG)}`,
   );
   const [customMonogramUrl, setCustomMonogramUrl] = useState<string>(() => {
     try {
@@ -136,6 +151,7 @@ export function PrintablePaperModal({
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (isPunjabOnlyBoard) return;
     let mounted = true;
     getApsacsMonogramPngDataUrl()
       .then((pngUrl) => {
@@ -145,11 +161,11 @@ export function PrintablePaperModal({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [isPunjabOnlyBoard]);
 
-  const activeMonogramUrl = customMonogramUrl || apsacsDefaultMonogramUrl;
-  const isApsacsStyle = paperStyle === 'apsacs_official';
-  const isOfficialStyle = paperStyle === 'fbise_official' || paperStyle === 'apsacs_official';
+  const activeMonogramUrl = customMonogramUrl || (isPunjabOnlyBoard ? '' : apsacsDefaultMonogramUrl);
+  const isApsacsStyle = !isPunjabOnlyBoard && paperStyle === 'apsacs_official';
+  const isOfficialStyle = paperStyle === 'fbise_official' || isApsacsStyle;
   const romanGrade = getRomanGradeNumeral(grade);
   const marksPerQuestionPhrase =
     marksPerQuestion === 1
@@ -299,7 +315,11 @@ export function PrintablePaperModal({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex flex-col overflow-y-auto print-only-sheet">
+    <div
+      className={`fixed inset-0 z-50 bg-slate-900/50 flex flex-col overflow-y-auto ${
+        showFourSetsModal ? 'no-print' : 'print-only-sheet'
+      }`}
+    >
       <style>{`@media print { @page { size: ${paperSize === 'legal' ? 'legal' : 'A4'} portrait; margin: ${compactLayout ? '7mm 9mm' : '10mm 12mm'}; } }`}</style>
       {/* Toolbar (hidden in print) */}
       <div className="no-print sticky top-0 z-10 bg-white border-b border-slate-200 px-6 py-3 space-y-2.5">
@@ -324,28 +344,30 @@ export function PrintablePaperModal({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                FBISE Official Format
+                {isPunjabOnlyBoard ? 'Punjab Board Official Format' : 'FBISE Official Format'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPaperStyle('apsacs_official');
-                  setTwoColumnMcqs(false);
-                  setSeparateSectionA(
-                    questions.length > 0 && (shortQuestions.length > 0 || longQuestions.length > 0),
-                  );
-                  if (!editExamLabel.trim()) {
-                    setEditExamLabel('Pre-Board Examination (Cold & Warm Region)');
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                  paperStyle === 'apsacs_official'
-                    ? 'bg-emerald-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                APSACS Official Format
-              </button>
+              {!isPunjabOnlyBoard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaperStyle('apsacs_official');
+                    setTwoColumnMcqs(false);
+                    setSeparateSectionA(
+                      questions.length > 0 && (shortQuestions.length > 0 || longQuestions.length > 0),
+                    );
+                    if (!editExamLabel.trim()) {
+                      setEditExamLabel('Pre-Board Examination (Cold & Warm Region)');
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    paperStyle === 'apsacs_official'
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  APSACS Official Format
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -461,6 +483,16 @@ export function PrintablePaperModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {questions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowFourSetsModal(true)}
+                className="px-3 py-2 text-xs sm:text-sm font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Layers className="w-4 h-4" />
+                4 MCQ Sets (A–D)
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadPdf}
@@ -675,7 +707,7 @@ export function PrintablePaperModal({
                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  Default APSACS Crest
+                  {isPunjabOnlyBoard ? 'Remove Logo' : 'Default APSACS Crest'}
                 </button>
               )}
             </div>
@@ -1147,6 +1179,7 @@ export function PrintablePaperModal({
                 <>
                   <p className={`${compactLayout ? 'text-[11px]' : 'text-xs'} font-bold text-slate-950 leading-tight`}>
                     Q-{mcqQuestionNum}: Fill the relevant bubble for each part. Each part carries {marksPerQuestionPhrase}.
+                    {negativeMarking ? ` (Negative Marking: −${negativeMarksPerWrong} per wrong answer)` : ''}
                   </p>
                 </>
               ) : paperStyle === 'fbise_official' ? (
@@ -1172,6 +1205,7 @@ export function PrintablePaperModal({
                   )}
                   <p className={`${compactLayout ? 'text-[10.5px]' : 'text-[11px]'} font-bold text-slate-900 leading-tight`}>
                     Q.{mcqQuestionNum} Fill the relevant bubble / circle against each question according to curriculum. Each part carries {marksPerQuestionPhrase}.
+                    {negativeMarking ? ` (Negative Marking: −${negativeMarksPerWrong} per wrong answer)` : ''}
                   </p>
                 </>
               ) : (
@@ -1738,6 +1772,34 @@ export function PrintablePaperModal({
         )}
       </div>
       </div>
+
+      {showFourSetsModal && questions.length > 0 && (
+        <McqFourSetsModal
+          title={activeTitle}
+          board={board}
+          schoolName={editSchoolName.trim()}
+          examLabel={editExamLabel.trim()}
+          sessionLabel={editSessionLabel.trim()}
+          paperDate={editPaperDate.trim()}
+          patternLabel={patternLabel}
+          grade={grade}
+          subject={subject}
+          durationMinutes={resolvedSectionATime}
+          marksPerQuestion={marksPerQuestion}
+          negativeMarking={negativeMarking}
+          negativeMarksPerWrong={negativeMarking ? negativeMarksPerWrong : 0}
+          questions={questions}
+          defaultPaperStyle={paperStyle}
+          initialCompactLayout={compactLayout}
+          initialPaperSize={paperSize}
+          initialTwoColumnMcqs={twoColumnMcqs}
+          initialShowOmrGrid={showOmrGrid}
+          initialShowMonogram={showMonogram}
+          initialCustomMonogramUrl={customMonogramUrl}
+          onExportAction={onExportAction}
+          onClose={() => setShowFourSetsModal(false)}
+        />
+      )}
     </div>,
     document.body,
   );

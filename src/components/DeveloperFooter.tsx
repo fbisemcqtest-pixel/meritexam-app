@@ -1,8 +1,9 @@
 import React from 'react';
 import { Phone, Sparkles } from 'lucide-react';
-import { CURRICULUM_BOARD_LABEL } from '../types';
+import { getActiveEditionBoard, getBoardCurriculumLabel } from '../config/appEdition';
 
 export function DeveloperFooter() {
+  const boardCurriculumLabel = getBoardCurriculumLabel(getActiveEditionBoard());
   return (
     <footer className="bg-white border-t border-slate-200 mt-auto no-print">
       <div className="h-1 w-full bg-gradient-to-r from-blue-600 via-teal-500 to-amber-500" />
@@ -10,7 +11,7 @@ export function DeveloperFooter() {
         <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1">
           <span className="font-display font-bold text-slate-900">MeritExam</span>
           <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>{CURRICULUM_BOARD_LABEL}</span>
+          <span>{boardCurriculumLabel}</span>
         </div>
 
         <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-1.5">

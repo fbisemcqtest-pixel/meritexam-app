@@ -6,6 +6,7 @@ import {
   Eye,
   LogOut,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Printer,
   Trash2,
@@ -18,10 +19,14 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
+  getActiveEditionBoard,
   getActiveEditionClass,
+  getBoardEditionShortBadge,
   getEditionAllowedGrades,
   getEditionShortBadge,
+  isBoardRestricted,
   isEditionRestricted,
+  isTestBoardAllowed,
 } from '../config/appEdition';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import {
@@ -30,7 +35,7 @@ import {
   releaseAttemptResult,
   toggleTestActiveStatus,
 } from '../services/mcqService';
-import { GradeLevel, MCQTest, TestAttempt, getAttemptBreakdown } from '../types';
+import { GradeLevel, MCQTest, TestAttempt, getAttemptBreakdown, getResultModeShortLabel } from '../types';
 import { TestGeneratorPanel } from './TestGeneratorPanel';
 import { TestRunner } from './TestRunner';
 import { PrintablePaperModal } from './PrintablePaperModal';
@@ -45,6 +50,7 @@ export function TeacherDashboard() {
   const [submissions, setSubmissions] = useState<TestAttempt[]>([]);
   const [previewTest, setPreviewTest] = useState<MCQTest | null>(null);
   const [printingTest, setPrintingTest] = useState<MCQTest | null>(null);
+  const [editingTest, setEditingTest] = useState<MCQTest | null>(null);
   const [schedulingState, setSchedulingState] = useState<{
     test: MCQTest;
     initialActive?: boolean;
@@ -104,15 +110,21 @@ export function TeacherDashboard() {
   const isRestrictedEdition = isEditionRestricted(activeEdition);
   const editionGrades = getEditionAllowedGrades(activeEdition);
   const singleLockedGrade = editionGrades.length === 1 ? editionGrades[0] : undefined;
-  const visibleTests = isRestrictedEdition
-    ? myTests.filter((t) => {
-        const allowed = t.allowedGrades && t.allowedGrades.length > 0 ? t.allowedGrades : [t.grade];
-        return allowed.some((g) => editionGrades.includes(g));
-      })
-    : myTests;
-  const visibleSubmissions = isRestrictedEdition
-    ? submissions.filter((s) => editionGrades.includes(s.grade as GradeLevel))
-    : submissions;
+  const activeBoard = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoard);
+  const boardBadge = getBoardEditionShortBadge(activeBoard);
+  const myTestBoardById = new Map(myTests.map((t) => [t.id, t.board]));
+  const visibleTests = myTests.filter((t) => {
+    const allowed = t.allowedGrades && t.allowedGrades.length > 0 ? t.allowedGrades : [t.grade];
+    const gradeOk = !isRestrictedEdition || allowed.some((g) => editionGrades.includes(g));
+    const boardOk = !isRestrictedBoard || isTestBoardAllowed(t.board, activeBoard);
+    return gradeOk && boardOk;
+  });
+  const visibleSubmissions = submissions.filter((s) => {
+    const gradeOk = !isRestrictedEdition || editionGrades.includes(s.grade as GradeLevel);
+    const boardOk = !isRestrictedBoard || isTestBoardAllowed(myTestBoardById.get(s.testId), activeBoard);
+    return gradeOk && boardOk;
+  });
   const teacherPaperCreationAllowed = systemSettings.allowTeacherPaperCreation !== false;
 
   if (!userProfile) return null;
@@ -137,6 +149,17 @@ export function TeacherDashboard() {
           <div className="font-display text-base sm:text-lg font-bold text-slate-900 whitespace-nowrap shrink-0 inline-flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-xs bg-gradient-to-br from-teal-600 to-emerald-600 shrink-0" />
             <span>MeritExam Teacher</span>
+            {isRestrictedBoard && (
+              <span
+                className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                  activeBoard === 'punjab_ptb'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                }`}
+              >
+                {boardBadge}
+              </span>
+            )}
             {isRestrictedEdition && (
               <span className="px-2 py-0.5 text-[11px] font-bold bg-teal-50 text-teal-800 border border-teal-200 rounded">
                 {getEditionShortBadge(activeEdition)}
@@ -242,9 +265,7 @@ export function TeacherDashboard() {
             <div className="text-left md:text-right">
               <p className="text-xs text-slate-500">Admin Examination Policy</p>
               <p className="text-sm font-semibold text-teal-800 mt-0.5">
-                {systemSettings.resultMode === 'instant'
-                  ? 'Option 1: Instant Result Mode'
-                  : 'Option 2: Controlled / Admin Review Mode'}
+                {getResultModeShortLabel(systemSettings.resultMode)}
               </p>
               {!teacherPaperCreationAllowed && (
                 <p className="text-xs font-semibold text-orange-700 mt-1 inline-flex items-center gap-1">
@@ -257,7 +278,7 @@ export function TeacherDashboard() {
         </div>
 
         {activeTab === 'create' && (
-          teacherPaperCreationAllowed ? (
+          teacherPaperCreationAllowed || editingTest ? (
             <TestGeneratorPanel
               creatorUid={userProfile.uid}
               creatorName={userProfile.fullName}
@@ -270,7 +291,15 @@ export function TeacherDashboard() {
               lockedGrade={singleLockedGrade}
               defaultSubject={userProfile.subject}
               systemSettings={systemSettings}
-              onPublished={() => setActiveTab('bank')}
+              editingTest={editingTest}
+              onCancelEdit={() => {
+                setEditingTest(null);
+                setActiveTab('bank');
+              }}
+              onPublished={() => {
+                setEditingTest(null);
+                setActiveTab('bank');
+              }}
             />
           ) : (
             <div className="bg-white border border-orange-200 rounded-xl p-8 text-center space-y-3 shadow-xs">
@@ -348,10 +377,17 @@ export function TeacherDashboard() {
                           </div>
                         </td>
                         <td className="py-3 px-4 tabular-nums text-slate-700">
-                          {t.questionCount} MCQs
-                          {(t.shortQuestions?.length ?? 0) > 0 ? ` · ${t.shortQuestions!.length} Short` : ''}
-                          {(t.longQuestions?.length ?? 0) > 0 ? ` · ${t.longQuestions!.length} Long` : ''}{' '}
-                          ({t.marksPerQuestion ?? 1} mk/MCQ) · {t.durationMinutes} min
+                          <div>
+                            {t.questionCount} MCQs
+                            {(t.shortQuestions?.length ?? 0) > 0 ? ` · ${t.shortQuestions!.length} Short` : ''}
+                            {(t.longQuestions?.length ?? 0) > 0 ? ` · ${t.longQuestions!.length} Long` : ''}{' '}
+                            ({t.marksPerQuestion ?? 1} mk/MCQ) · {t.durationMinutes} min
+                          </div>
+                          {t.negativeMarking && (
+                            <div className="text-[11px] font-semibold text-rose-700 mt-0.5">
+                              Negative Marking: −{t.negativeMarksPerWrong ?? 1} / Wrong MCQ
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           {t.isActive ? (
@@ -388,6 +424,16 @@ export function TeacherDashboard() {
                             className="px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md inline-flex items-center gap-1 cursor-pointer"
                           >
                             <CalendarClock className="w-3.5 h-3.5" /> Set Time / Access
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTest(t);
+                              setActiveTab('create');
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit Questions
                           </button>
                           <button
                             type="button"
@@ -540,7 +586,14 @@ export function TeacherDashboard() {
                           {sub.grade} · {sub.subject}
                         </td>
                         <td className="py-3 px-4 tabular-nums font-semibold text-slate-900">
-                          {sub.obtainedMarks ?? sub.score} / {sub.totalMarks ?? sub.totalQuestions} ({sub.percentage}%)
+                          <div>
+                            {sub.obtainedMarks ?? sub.score} / {sub.totalMarks ?? sub.totalQuestions} ({sub.percentage}%)
+                          </div>
+                          {sub.negativeMarking && (
+                            <div className="text-[11px] font-medium text-rose-700 mt-0.5">
+                              Negative: −{Math.round(breakdown.wrong * (sub.negativeMarksPerWrong ?? 1) * 100) / 100}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-xs tabular-nums text-slate-600 whitespace-nowrap">
                           {breakdown.total === 0 ? (
@@ -608,6 +661,8 @@ export function TeacherDashboard() {
           sectionATimeMinutes={printingTest.sectionATimeMinutes}
           patternLabel={printingTest.patternLabel}
           marksPerQuestion={printingTest.marksPerQuestion}
+          negativeMarking={printingTest.negativeMarking}
+          negativeMarksPerWrong={printingTest.negativeMarksPerWrong}
           questions={printingTest.questions}
           shortQuestions={printingTest.shortQuestions}
           longQuestions={printingTest.longQuestions}

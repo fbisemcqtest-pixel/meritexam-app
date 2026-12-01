@@ -13,6 +13,7 @@ import {
   Lock,
   LogOut,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Printer,
   Settings,
@@ -30,10 +31,10 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
-  BOOTSTRAPPED_ADMIN_EMAILS,
   OperationType,
   db,
   handleFirestoreError,
+  isMainAdminEmail,
 } from '../lib/firebase';
 import {
   deleteMCQTest,
@@ -65,6 +66,7 @@ import {
   UserAccount,
   UserRole,
   getAttemptBreakdown,
+  getResultModeShortLabel,
   isSingleStudentGrade,
 } from '../types';
 import { TestGeneratorPanel } from './TestGeneratorPanel';
@@ -76,11 +78,16 @@ import { PlatformBrochureModal } from './PlatformBrochureModal';
 import { ClassDeploymentsModal } from './ClassDeploymentsModal';
 import { DeveloperFooter } from './DeveloperFooter';
 import {
+  EditionBoard,
+  getActiveEditionBoard,
   getActiveEditionClass,
+  getBoardEditionShortBadge,
   getClassPathSlug,
   getEditionAllowedGrades,
   getEditionShortBadge,
+  isBoardRestricted,
   isEditionRestricted,
+  isTestBoardAllowed,
 } from '../config/appEdition';
 import {
   buildStudentPerformanceReport,
@@ -116,13 +123,18 @@ export function AdminDashboard() {
   const isSingleClassEdition = editionGrades.length === 1;
   const singleLockedGrade = isSingleClassEdition ? editionGrades[0] : undefined;
   const editionBadge = getEditionShortBadge(activeEdition);
-  const showMainAdminPlatformTools = !isRestrictedEdition && isMainAdmin;
+  const activeBoard = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoard);
+  const boardBadge = getBoardEditionShortBadge(activeBoard);
+  const showMainAdminPlatformTools = isMainAdmin;
   const [activeTab, setActiveTab] = useState<'users' | 'settings' | 'tests' | 'results' | 'teachers'>('users');
 
   const [users, setUsers] = useState<UserAccount[]>([]);
-  const [tests, setTests] = useState<MCQTest[]>([]);
-  const [attempts, setAttempts] = useState<TestAttempt[]>([]);
+  const [rawTests, setRawTests] = useState<MCQTest[]>([]);
+  const [rawAttempts, setRawAttempts] = useState<TestAttempt[]>([]);
   const [teacherActivities, setTeacherActivities] = useState<TeacherActivity[]>([]);
+  const [teacherActivitiesError, setTeacherActivitiesError] = useState<string | null>(null);
+  const [teacherSearchQuery, setTeacherSearchQuery] = useState<string>('');
   const [teacherFilterId, setTeacherFilterId] = useState<string>('all');
   const [teacherActionFilter, setTeacherActionFilter] = useState<TeacherActivityAction | 'all'>('all');
 
@@ -163,6 +175,7 @@ export function AdminDashboard() {
 
   const [previewTest, setPreviewTest] = useState<MCQTest | null>(null);
   const [printingTest, setPrintingTest] = useState<MCQTest | null>(null);
+  const [editingTest, setEditingTest] = useState<MCQTest | null>(null);
   const [schedulingState, setSchedulingState] = useState<{
     test: MCQTest;
     initialActive?: boolean;
@@ -171,7 +184,7 @@ export function AdminDashboard() {
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [showBrochureModal, setShowBrochureModal] = useState(false);
   const [showClassDeploymentsModal, setShowClassDeploymentsModal] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadingZipKey, setDownloadingZipKey] = useState<string | null>(null);
   const [zipError, setZipError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -210,16 +223,7 @@ export function AdminDashboard() {
     const unsubTests = onSnapshot(
       query(collection(db, 'tests'), orderBy('createdAt', 'desc')),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as MCQTest);
-        setTests(
-          !isRestrictedEdition
-            ? list
-            : list.filter((t) => {
-                const allowed =
-                  t.allowedGrades && t.allowedGrades.length > 0 ? t.allowedGrades : [t.grade];
-                return allowed.some((g) => editionGrades.includes(g));
-              }),
-        );
+        setRawTests(snap.docs.map((d) => d.data() as MCQTest));
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'tests');
@@ -229,12 +233,7 @@ export function AdminDashboard() {
     const unsubAttempts = onSnapshot(
       query(collection(db, 'attempts'), orderBy('submittedAt', 'desc')),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as TestAttempt);
-        setAttempts(
-          !isRestrictedEdition
-            ? list
-            : list.filter((a) => editionGrades.includes(a.grade as GradeLevel)),
-        );
+        setRawAttempts(snap.docs.map((d) => d.data() as TestAttempt));
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'attempts');
@@ -244,15 +243,26 @@ export function AdminDashboard() {
     const unsubTeacherActivities = onSnapshot(
       query(collection(db, 'teacherActivities'), orderBy('createdAt', 'desc')),
       (snap) => {
+        setTeacherActivitiesError(null);
         const list = snap.docs.map((d) => d.data() as TeacherActivity);
         setTeacherActivities(
-          !isRestrictedEdition
-            ? list
-            : list.filter((a) => editionGrades.includes(a.grade as GradeLevel)),
+          list.filter((a) => {
+            const gradeOk = !isRestrictedEdition || editionGrades.includes(a.grade as GradeLevel);
+            const boardOk = !isRestrictedBoard || isTestBoardAllowed(a.board, activeBoard);
+            return gradeOk && boardOk;
+          }),
         );
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'teacherActivities');
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'teacherActivities');
+        } catch (err) {
+          setTeacherActivitiesError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to read teacherActivities from Firestore.',
+          );
+        }
       },
     );
 
@@ -262,7 +272,34 @@ export function AdminDashboard() {
       unsubAttempts();
       unsubTeacherActivities();
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, isRestrictedEdition, isRestrictedBoard, activeBoard]);
+
+  const tests = useMemo(() => {
+    return rawTests.filter((t) => {
+      const gradeOk =
+        !isRestrictedEdition ||
+        (t.allowedGrades && t.allowedGrades.length > 0 ? t.allowedGrades : [t.grade]).some((g) =>
+          editionGrades.includes(g),
+        );
+      const boardOk = !isRestrictedBoard || isTestBoardAllowed(t.board, activeBoard);
+      return gradeOk && boardOk;
+    });
+  }, [rawTests, isRestrictedEdition, editionGrades, isRestrictedBoard, activeBoard]);
+
+  const rawTestBoardById = useMemo(() => {
+    const map = new Map<string, MCQTest['board']>();
+    rawTests.forEach((t) => map.set(t.id, t.board));
+    return map;
+  }, [rawTests]);
+
+  const attempts = useMemo(() => {
+    return rawAttempts.filter((a) => {
+      const gradeOk = !isRestrictedEdition || editionGrades.includes(a.grade as GradeLevel);
+      const boardOk =
+        !isRestrictedBoard || isTestBoardAllowed(rawTestBoardById.get(a.testId), activeBoard);
+      return gradeOk && boardOk;
+    });
+  }, [rawAttempts, isRestrictedEdition, editionGrades, isRestrictedBoard, rawTestBoardById, activeBoard]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -714,16 +751,33 @@ export function AdminDashboard() {
       },
     );
 
+    const searchLower = teacherSearchQuery.trim().toLowerCase();
+    const filteredSummaries = searchLower
+      ? summaries.filter(
+          (s) =>
+            s.name.toLowerCase().includes(searchLower) ||
+            s.email.toLowerCase().includes(searchLower) ||
+            s.subject.toLowerCase().includes(searchLower),
+        )
+      : summaries;
+
+    const summaryByUid = new Map(summaries.map((s) => [s.uid, s]));
+
     const filteredLogs = teacherActivities.filter((act) => {
       const matchesTeacher =
         teacherFilterId === 'all' || act.teacherId === teacherFilterId;
       const matchesAction =
         teacherActionFilter === 'all' || act.action === teacherActionFilter;
-      return matchesTeacher && matchesAction;
+      const matchesSearch =
+        !searchLower ||
+        act.teacherName.toLowerCase().includes(searchLower) ||
+        act.teacherEmail.toLowerCase().includes(searchLower) ||
+        act.paperTitle.toLowerCase().includes(searchLower);
+      return matchesTeacher && matchesAction && matchesSearch;
     });
 
-    return { summaries, totals, filteredLogs };
-  }, [users, conductedTests, teacherActivities, teacherFilterId, teacherActionFilter]);
+    return { summaries, filteredSummaries, summaryByUid, totals, filteredLogs };
+  }, [users, conductedTests, teacherActivities, teacherFilterId, teacherActionFilter, teacherSearchQuery]);
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -779,24 +833,27 @@ export function AdminDashboard() {
     );
   }
 
-  async function handleDownloadProjectZip() {
-    if (!firebaseUser) return;
+  async function handleDownloadProjectZip(targetBoardOverride?: EditionBoard) {
+    if (!firebaseUser || !isMainAdmin) return;
+    const targetBoard = targetBoardOverride ?? activeBoard;
+    const downloadKey = targetBoardOverride ?? 'current';
     setZipError(null);
-    setDownloadingZip(true);
+    setDownloadingZipKey(downloadKey);
     try {
       const idToken = await firebaseUser.getIdToken();
       const classQuery =
         activeEdition === 'All'
           ? 'all'
           : getClassPathSlug(activeEdition).replace(/^\//, '');
-      const response = await fetch(
-        `/api/admin/export-zip?class=${encodeURIComponent(classQuery)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+      const params = new URLSearchParams({
+        class: classQuery,
+        board: targetBoard,
+      });
+      const response = await fetch(`/api/admin/export-zip?${params.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
         },
-      );
+      });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || 'Failed to download project ZIP.');
@@ -811,10 +868,19 @@ export function AdminDashboard() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download =
-        activeEdition === 'All'
-          ? 'meritexam-complete-all-classes.zip'
-          : `meritexam-${classQuery}.zip`;
+      const defaultFilename =
+        activeEdition === 'All' && targetBoard === 'fbise_nbf'
+          ? 'meritexam-fbise-all-classes.zip'
+          : activeEdition === 'All' && targetBoard === 'punjab_ptb'
+            ? 'meritexam-punjab-all-classes.zip'
+            : activeEdition === 'All'
+              ? 'meritexam-complete-all-classes.zip'
+              : targetBoard === 'fbise_nbf'
+                ? `meritexam-fbise-${classQuery}.zip`
+                : targetBoard === 'punjab_ptb'
+                  ? `meritexam-punjab-${classQuery}.zip`
+                  : `meritexam-${classQuery}.zip`;
+      anchor.download = defaultFilename;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -822,7 +888,7 @@ export function AdminDashboard() {
     } catch (err) {
       setZipError(err instanceof Error ? err.message : 'Unable to export ZIP.');
     } finally {
-      setDownloadingZip(false);
+      setDownloadingZipKey(null);
     }
   }
 
@@ -855,10 +921,21 @@ export function AdminDashboard() {
       {/* Top Bar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
         <div className="h-1 w-full bg-gradient-to-r from-blue-600 via-teal-500 to-amber-500" />
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-4 md:gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-3 lg:gap-6">
           <div className="font-display text-base sm:text-lg font-bold text-slate-900 whitespace-nowrap shrink-0 inline-flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-xs bg-gradient-to-br from-amber-500 to-orange-600 shrink-0" />
             <span>MeritExam Admin</span>
+            {isRestrictedBoard && (
+              <span
+                className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                  activeBoard === 'punjab_ptb'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                }`}
+              >
+                {boardBadge}
+              </span>
+            )}
             {isRestrictedEdition && (
               <span className="px-2 py-0.5 text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200 rounded">
                 {editionBadge}
@@ -871,7 +948,7 @@ export function AdminDashboard() {
             )}
           </div>
 
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-3 lg:gap-5 text-xs lg:text-sm font-medium overflow-x-auto min-w-0">
             <button
               type="button"
               onClick={() => setActiveTab('users')}
@@ -1070,6 +1147,18 @@ export function AdminDashboard() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('teachers')}
+              className={`px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors border ${
+                activeTab === 'teachers'
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-800'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4" />
+              Teacher Records ({teacherActivities.length})
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('settings')}
               className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
             >
@@ -1091,20 +1180,45 @@ export function AdminDashboard() {
                   type="button"
                   onClick={() => setShowClassDeploymentsModal(true)}
                   className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-purple-800 bg-purple-50 border border-purple-200 hover:bg-purple-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
-                  title="Get SSC (9th & 10th), HSSC (1st & 2nd Year), 4 single-class, and Complete All-Classes links & ZIPs"
+                  title="Get separate Federal Board & Punjab Board All-Classes ZIPs, plus SSC, HSSC & Class-Wise packages"
                 >
                   <Layers className="w-4 h-4" />
                   Portal Links &amp; ZIPs
                 </button>
-                <button
-                  type="button"
-                  disabled={downloadingZip}
-                  onClick={() => void handleDownloadProjectZip()}
-                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  {downloadingZip ? 'Preparing ZIP...' : 'Download ZIP'}
-                </button>
+                {!isRestrictedBoard && !isRestrictedEdition ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={Boolean(downloadingZipKey)}
+                      onClick={() => void handleDownloadProjectZip('fbise_nbf')}
+                      className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                      title="Download All-Classes (9th–2nd Year) ZIP strictly for Federal Board (FBISE / NBF) only"
+                    >
+                      <Download className="w-4 h-4" />
+                      {downloadingZipKey === 'fbise_nbf' ? 'Preparing FBISE ZIP...' : 'Federal Board ZIP (All Classes)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(downloadingZipKey)}
+                      onClick={() => void handleDownloadProjectZip('punjab_ptb')}
+                      className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                      title="Download All-Classes (9th–2nd Year) ZIP strictly for Punjab Board (BISE / PTB) only"
+                    >
+                      <Download className="w-4 h-4" />
+                      {downloadingZipKey === 'punjab_ptb' ? 'Preparing Punjab ZIP...' : 'Punjab Board ZIP (All Classes)'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingZipKey)}
+                    onClick={() => void handleDownloadProjectZip()}
+                    className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    {downloadingZipKey === 'current' ? 'Preparing ZIP...' : 'Download ZIP'}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -1141,9 +1255,7 @@ export function AdminDashboard() {
             <div className="p-4 sm:p-5">
               <p className="text-xs font-medium text-slate-500">Active Examination Mode</p>
               <p className="font-display text-base font-bold text-blue-800 mt-2">
-                {systemSettings.resultMode === 'instant'
-                  ? 'Option 1: Instant'
-                  : 'Option 2: Admin Review'}
+                {getResultModeShortLabel(systemSettings.resultMode)}
               </p>
             </div>
           </div>
@@ -1257,9 +1369,7 @@ export function AdminDashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
                     {filteredUsers.map((account) => {
-                      const isAccountMainAdmin = BOOTSTRAPPED_ADMIN_EMAILS.includes(
-                        account.email.toLowerCase(),
-                      );
+                      const isAccountMainAdmin = isMainAdminEmail(account.email);
                       return (
                       <tr key={account.uid} className="hover:bg-slate-50">
                         <td className="py-3 px-4">
@@ -1278,6 +1388,34 @@ export function AdminDashboard() {
                               </div>
                               <div className="text-xs text-slate-500">{account.email}</div>
                             </button>
+                          ) : account.role === 'teacher' ? (
+                            (() => {
+                              const tStat = teacherAnalytics.summaryByUid.get(account.uid);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTeacherFilterId(account.uid);
+                                    setActiveTab('teachers');
+                                  }}
+                                  className="text-left group cursor-pointer"
+                                  title="Click to view this teacher's paper, PDF, Word, and publish records"
+                                >
+                                  <div className="font-semibold text-blue-800 group-hover:underline inline-flex items-center gap-1.5 flex-wrap">
+                                    <span>{account.fullName}</span>
+                                    <span className="text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                                      Papers Record
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-slate-500">{account.email}</div>
+                                  {tStat && (
+                                    <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                                      Gen: <strong>{tStat.generatedCount}</strong> · PDF: <strong>{tStat.pdfDownloadCount}</strong> · Word: <strong>{tStat.wordDownloadCount}</strong> · Pub: <strong>{tStat.publishedEventCount}</strong>
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })()
                           ) : (
                             <>
                               <div className="font-medium text-slate-900">{account.fullName}</div>
@@ -1506,12 +1644,12 @@ export function AdminDashboard() {
               </div>
             </div>
 
-            {/* Primary Mode Selection: Instant vs Second Option */}
+            {/* Primary Mode Selection: Instant vs Admin Review vs Live Question Check */}
             <div className="space-y-3">
               <label className="block text-sm font-semibold text-slate-900">
                 1. Result Delivery Option
               </label>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <button
                   type="button"
                   onClick={() => setResultMode('instant')}
@@ -1567,6 +1705,34 @@ export function AdminDashboard() {
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Student submissions are held for administrative review. Scores and answer keys
                     remain hidden until explicitly released in the Results tab.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setResultMode('instant_per_question')}
+                  className={`text-left p-5 rounded-xl border transition-colors cursor-pointer ${
+                    resultMode === 'instant_per_question'
+                      ? 'bg-emerald-50 border-emerald-700'
+                      : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="font-display text-base font-bold text-slate-900">
+                      Option 3: Live Check (Green/Red on Next)
+                    </span>
+                    <span
+                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                        resultMode === 'instant_per_question' ? 'border-emerald-700' : 'border-slate-400'
+                      }`}
+                    >
+                      {resultMode === 'instant_per_question' && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-700" />
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    As the student selects an MCQ answer and presses Next, wrong picks turn Red and the right answer turns Green immediately. That question locks permanently so wrong answers still count as wrong in the result.
                   </p>
                 </button>
               </div>
@@ -1731,6 +1897,9 @@ export function AdminDashboard() {
               creatorRole="admin"
               lockedGrade={singleLockedGrade}
               systemSettings={systemSettings}
+              editingTest={editingTest}
+              onCancelEdit={() => setEditingTest(null)}
+              onPublished={() => setEditingTest(null)}
             />
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1777,6 +1946,11 @@ export function AdminDashboard() {
                               {t.board === 'punjab_ptb' ? 'Punjab PTB' : 'Federal NBF'} · {mcqCount} MCQs
                               {shortCount > 0 ? ` · ${shortCount} Short` : ''}
                               {longCount > 0 ? ` · ${longCount} Long` : ''}
+                              {t.negativeMarking ? (
+                                <span className="ml-1.5 text-rose-700 font-semibold">
+                                  · Negative: −{t.negativeMarksPerWrong ?? 1}/wrong
+                                </span>
+                              ) : null}
                             </div>
                           </td>
                           <td className="py-3 px-4 text-slate-600">
@@ -1802,6 +1976,7 @@ export function AdminDashboard() {
                               <option value="inherit">Inherit Global</option>
                               <option value="instant">Option 1: Instant</option>
                               <option value="admin_review">Option 2: Admin Review</option>
+                              <option value="instant_per_question">Option 3: Live Check (Green/Red)</option>
                             </select>
                           </td>
                           <td className="py-3 px-4">
@@ -1839,6 +2014,13 @@ export function AdminDashboard() {
                               className="px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md inline-flex items-center gap-1 cursor-pointer"
                             >
                               <CalendarClock className="w-3.5 h-3.5" /> Set Time / Access
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingTest(t)}
+                              className="px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" /> Edit Questions
                             </button>
                             <button
                               type="button"
@@ -2162,7 +2344,14 @@ export function AdminDashboard() {
                               )}
                             </td>
                             <td className="py-3 px-4 tabular-nums font-semibold text-slate-900">
-                              {a.obtainedMarks ?? a.score} / {a.totalMarks ?? a.totalQuestions} ({a.percentage}%)
+                              <div>
+                                {a.obtainedMarks ?? a.score} / {a.totalMarks ?? a.totalQuestions} ({a.percentage}%)
+                              </div>
+                              {a.negativeMarking && (
+                                <div className="text-[11px] font-medium text-rose-700 mt-0.5">
+                                  Negative: −{Math.round(breakdown.wrong * (a.negativeMarksPerWrong ?? 1) * 100) / 100}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 text-xs tabular-nums text-slate-600 whitespace-nowrap">
                               {breakdown.total === 0 ? (
@@ -2182,7 +2371,7 @@ export function AdminDashboard() {
                             </td>
                             <td className="py-3 px-4">
                               <div className="text-[11px] text-slate-500 mb-0.5">
-                                {a.deliveryModeUsed === 'instant' ? 'Option 1: Instant' : 'Option 2: Admin Review'}
+                                {getResultModeShortLabel(a.deliveryModeUsed)}
                               </div>
                               {a.resultReleased ? (
                                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
@@ -2253,6 +2442,16 @@ export function AdminDashboard() {
         {/* TAB 5: Teacher Paper Creation, PDF/Word Downloads & Publishing Records */}
         {activeTab === 'teachers' && (
           <div className="space-y-5">
+            {teacherActivitiesError && (
+              <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-900 space-y-1">
+                <div className="font-semibold">
+                  Firestore Rules Update Required for Teacher Activity Logs
+                </div>
+                <p className="text-xs text-red-800">
+                  Agar aap external Firebase project (e.g. Netlify) use kar rahe hain to Firebase Console → Firestore Database → Rules mein ja kar updated <code className="font-mono bg-red-100 px-1 rounded">firestore.rules</code> paste aur Publish karein taake PDF, Word aur Generate logs save aur read ho sakein.
+                </p>
+              </div>
+            )}
             {/* KPI Summary Strip */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3 sm:gap-4">
               <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
@@ -2298,113 +2497,190 @@ export function AdminDashboard() {
 
             {/* Per-Teacher Summary Table */}
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-slate-900 inline-flex items-center gap-2">
                     <GraduationCap className="w-5 h-5 text-blue-700" />
-                    Teacher-Wise Paper, PDF, Word &amp; Publish Record
+                    Individual Teacher Record (Kis Teacher Ne Kitne Banaye / PDF / Word / Publish)
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Every teacher&apos;s generated papers, PDF downloads, Word downloads, and student-published assessments.
+                    Har teacher ka alag hisab: kitne papers banaye, kitne PDF downloads, kitne Word downloads, aur kitne publish kiye.
                   </p>
                 </div>
+                <input
+                  type="search"
+                  value={teacherSearchQuery}
+                  onChange={(e) => setTeacherSearchQuery(e.target.value)}
+                  placeholder="Search teacher name or email..."
+                  aria-label="Search teacher records"
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
               </div>
 
-              {teacherAnalytics.summaries.length === 0 ? (
-                <div className="p-10 text-center text-sm text-slate-500">
-                  No teachers registered in this portal yet.
+              {teacherAnalytics.filteredSummaries.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500 space-y-1">
+                  <div>
+                    {teacherAnalytics.summaries.length === 0
+                      ? 'Abhi tak is portal mein koi Teacher account registered ya active nahi hai.'
+                      : 'Search filter se koi teacher match nahi hua.'}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Jaise hi koi teacher paper generate, PDF download, Word download ya publish karega, us ka naam aur ginti yahan show hogi.
+                  </p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                        <th className="py-3 px-4">Teacher</th>
-                        <th className="py-3 px-4">Class · Subject</th>
-                        <th className="py-3 px-4 text-center">Generated</th>
-                        <th className="py-3 px-4 text-center">PDF Downloads</th>
-                        <th className="py-3 px-4 text-center">Word Downloads</th>
-                        <th className="py-3 px-4 text-center">Published (Events / Bank)</th>
-                        <th className="py-3 px-4">Last Activity</th>
-                        <th className="py-3 px-4 text-right">Logs</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 text-sm">
-                      {teacherAnalytics.summaries.map((t) => {
-                        const isSelected = teacherFilterId === t.uid;
-                        return (
-                          <tr
-                            key={t.uid}
-                            className={isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'}
-                          >
-                            <td className="py-3 px-4">
-                              <div className="font-semibold text-slate-900">{t.name}</div>
+                <>
+                  {/* Mobile Cards View (so all 4 counts fit cleanly on mobile without horizontal scroll) */}
+                  <div className="divide-y divide-slate-200 md:hidden">
+                    {teacherAnalytics.filteredSummaries.map((t) => {
+                      const isSelected = teacherFilterId === t.uid;
+                      return (
+                        <div
+                          key={`mob_${t.uid}`}
+                          className={`p-4 space-y-3 ${isSelected ? 'bg-blue-50/60' : 'bg-white'}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-slate-900 text-sm">{t.name}</div>
                               <div className="text-xs text-slate-500">
-                                {t.email || t.uid.slice(0, 10)}
-                                {t.identifier ? ` · ${t.identifier}` : ''}
+                                {t.email || t.uid.slice(0, 10)} · {t.grade === 'All' ? 'All Classes' : t.grade} · {t.subject}
                               </div>
-                              {t.status !== 'approved' && t.status !== 'external' && (
-                                <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded bg-amber-100 text-amber-800">
-                                  {t.status}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-slate-600 text-xs">
-                              <div className="font-medium text-slate-800">
-                                {t.grade === 'All' ? 'All Classes' : t.grade}
-                              </div>
-                              <div>{t.subject}</div>
-                            </td>
-                            <td className="py-3 px-4 text-center tabular-nums">
-                              <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
-                                {t.generatedCount}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-center tabular-nums">
-                              <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-rose-50 text-rose-800 border border-rose-200">
-                                {t.pdfDownloadCount}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-center tabular-nums">
-                              <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-blue-50 text-blue-800 border border-blue-200">
-                                {t.wordDownloadCount}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-center tabular-nums">
-                              <div className="inline-flex items-center justify-center gap-1 px-2 py-0.5 text-xs font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                {t.publishedEventCount} Published
-                              </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                {t.liveActiveCount} Live / {t.liveBankTotal} In Bank
-                                {t.draftSavedCount > 0 ? ` · ${t.draftSavedCount} Draft` : ''}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setTeacherFilterId(isSelected ? 'all' : t.uid)}
+                              className={`px-2.5 py-1 text-xs font-semibold rounded-md border shrink-0 cursor-pointer ${
+                                isSelected
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-blue-700 border-blue-200'
+                              }`}
+                            >
+                              {isSelected ? 'Show All' : 'Logs'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-4 gap-2 text-center tabular-nums">
+                            <div className="p-2 rounded-lg bg-indigo-50 border border-indigo-200">
+                              <div className="text-[10px] font-semibold text-indigo-700">Generated</div>
+                              <div className="text-base font-bold text-indigo-900">{t.generatedCount}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-rose-50 border border-rose-200">
+                              <div className="text-[10px] font-semibold text-rose-700">PDF</div>
+                              <div className="text-base font-bold text-rose-900">{t.pdfDownloadCount}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-blue-50 border border-blue-200">
+                              <div className="text-[10px] font-semibold text-blue-700">Word</div>
+                              <div className="text-base font-bold text-blue-900">{t.wordDownloadCount}</div>
+                            </div>
+                            <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                              <div className="text-[10px] font-semibold text-emerald-700">Published</div>
+                              <div className="text-base font-bold text-emerald-900">{t.publishedEventCount}</div>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                            <span>Bank: {t.liveActiveCount} Live / {t.liveBankTotal} Total</span>
+                            <span>
                               {t.lastActivityMs > 0
                                 ? new Date(t.lastActivityMs).toLocaleString()
                                 : 'No activity yet'}
-                            </td>
-                            <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTeacherFilterId(isSelected ? 'all' : t.uid)
-                                }
-                                className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-slate-900 text-white border-slate-900'
-                                    : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'
-                                }`}
-                              >
-                                {isSelected ? 'Show All' : 'View Logs'}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table View */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                          <th className="py-3 px-4">Teacher</th>
+                          <th className="py-3 px-4">Class · Subject</th>
+                          <th className="py-3 px-4 text-center">Generated</th>
+                          <th className="py-3 px-4 text-center">PDF Downloads</th>
+                          <th className="py-3 px-4 text-center">Word Downloads</th>
+                          <th className="py-3 px-4 text-center">Published (Events / Bank)</th>
+                          <th className="py-3 px-4">Last Activity</th>
+                          <th className="py-3 px-4 text-right">Logs</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 text-sm">
+                        {teacherAnalytics.filteredSummaries.map((t) => {
+                          const isSelected = teacherFilterId === t.uid;
+                          return (
+                            <tr
+                              key={t.uid}
+                              className={isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'}
+                            >
+                              <td className="py-3 px-4">
+                                <div className="font-semibold text-slate-900">{t.name}</div>
+                                <div className="text-xs text-slate-500">
+                                  {t.email || t.uid.slice(0, 10)}
+                                  {t.identifier ? ` · ${t.identifier}` : ''}
+                                </div>
+                                {t.status !== 'approved' && t.status !== 'external' && (
+                                  <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded bg-amber-100 text-amber-800">
+                                    {t.status}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600 text-xs">
+                                <div className="font-medium text-slate-800">
+                                  {t.grade === 'All' ? 'All Classes' : t.grade}
+                                </div>
+                                <div>{t.subject}</div>
+                              </td>
+                              <td className="py-3 px-4 text-center tabular-nums">
+                                <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  {t.generatedCount}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center tabular-nums">
+                                <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-rose-50 text-rose-800 border border-rose-200">
+                                  {t.pdfDownloadCount}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center tabular-nums">
+                                <span className="inline-flex items-center justify-center min-w-[2rem] px-2 py-0.5 text-xs font-bold rounded bg-blue-50 text-blue-800 border border-blue-200">
+                                  {t.wordDownloadCount}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center tabular-nums">
+                                <div className="inline-flex items-center justify-center gap-1 px-2 py-0.5 text-xs font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  {t.publishedEventCount} Published
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {t.liveActiveCount} Live / {t.liveBankTotal} In Bank
+                                  {t.draftSavedCount > 0 ? ` · ${t.draftSavedCount} Draft` : ''}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                                {t.lastActivityMs > 0
+                                  ? new Date(t.lastActivityMs).toLocaleString()
+                                  : 'No activity yet'}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTeacherFilterId(isSelected ? 'all' : t.uid)
+                                  }
+                                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-slate-900 text-white border-slate-900'
+                                      : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  {isSelected ? 'Show All' : 'View Logs'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
 
@@ -2571,6 +2847,8 @@ export function AdminDashboard() {
           sectionATimeMinutes={printingTest.sectionATimeMinutes}
           patternLabel={printingTest.patternLabel}
           marksPerQuestion={printingTest.marksPerQuestion}
+          negativeMarking={printingTest.negativeMarking}
+          negativeMarksPerWrong={printingTest.negativeMarksPerWrong}
           questions={printingTest.questions}
           shortQuestions={printingTest.shortQuestions}
           longQuestions={printingTest.longQuestions}

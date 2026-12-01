@@ -20,6 +20,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isMainAdminEmail,
 } from '../lib/firebase';
 import {
   GradeLevel,
@@ -157,7 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isMainAdmin =
     Boolean(firebaseUser?.emailVerified) &&
-    Boolean(firebaseUser?.email && BOOTSTRAPPED_ADMIN_EMAILS.includes(firebaseUser.email.toLowerCase()));
+    isMainAdminEmail(firebaseUser?.email);
 
   const isPausedAdmin = Boolean(
     !isMainAdmin &&
@@ -167,7 +168,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAdmin = Boolean(
     isMainAdmin ||
-      (hasAdminDoc && adminDocStatus !== 'paused' && userProfile?.status !== 'paused'),
+      (hasAdminDoc &&
+        adminDocStatus !== 'paused' &&
+        userProfile?.status !== 'paused' &&
+        userProfile?.status !== 'rejected'),
   );
 
   async function signInWithGoogle(): Promise<User> {
@@ -177,11 +181,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function ensureBootstrappedAdmin(user: User): Promise<boolean> {
-    const isSuperAdmin = Boolean(
-      user.emailVerified &&
-      user.email &&
-      BOOTSTRAPPED_ADMIN_EMAILS.includes(user.email.toLowerCase()),
+    const isOwnerMainAdmin = Boolean(
+      user.emailVerified && isMainAdminEmail(user.email),
     );
+    const isSecondaryBootstrapped = Boolean(
+      user.emailVerified &&
+        user.email &&
+        !isOwnerMainAdmin &&
+        BOOTSTRAPPED_ADMIN_EMAILS.includes(user.email.toLowerCase()),
+    );
+
     let adminRecordExists = false;
     let adminRecordPaused = false;
     try {
@@ -195,11 +204,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       handleFirestoreError(error, OperationType.GET, `admins/${user.uid}`);
     }
 
-    if (!isSuperAdmin && (!adminRecordExists || adminRecordPaused)) {
+    if (!isOwnerMainAdmin && adminRecordPaused) {
       return false;
     }
 
-    if (!adminRecordExists && isSuperAdmin) {
+    let userSnap;
+    try {
+      userSnap = await getDoc(doc(db, 'users', user.uid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
+    }
+
+    const existingUserData = userSnap.exists()
+      ? (userSnap.data() as UserAccount)
+      : null;
+
+    if (
+      !isOwnerMainAdmin &&
+      existingUserData &&
+      (existingUserData.status === 'paused' ||
+        existingUserData.status === 'rejected' ||
+        existingUserData.role !== 'admin')
+    ) {
+      return false;
+    }
+
+    if (!isOwnerMainAdmin && !isSecondaryBootstrapped && !adminRecordExists) {
+      return false;
+    }
+
+    if (!adminRecordExists && (isOwnerMainAdmin || isSecondaryBootstrapped)) {
       try {
         await setDoc(doc(db, 'admins', user.uid), {
           uid: user.uid,
@@ -215,7 +249,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const userSnap = await getDoc(doc(db, 'users', user.uid));
       if (!userSnap.exists()) {
         await setDoc(doc(db, 'users', user.uid), {
           uid: user.uid,
@@ -225,11 +258,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           status: 'approved',
           grade: 'All',
           subject: 'All',
-          identifier: 'ADMIN-01',
+          identifier: isOwnerMainAdmin ? 'ADMIN-01' : 'ADMIN',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } else if (isSuperAdmin) {
+      } else if (isOwnerMainAdmin) {
         const existingData = userSnap.data() as UserAccount;
         if (existingData.role !== 'admin' || existingData.status !== 'approved') {
           await updateDoc(doc(db, 'users', user.uid), {
@@ -238,11 +271,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             approvedBy: 'system_bootstrap',
             updatedAt: serverTimestamp(),
           });
-        }
-      } else {
-        const existingData = userSnap.data() as UserAccount;
-        if (existingData.status === 'paused') {
-          return false;
         }
       }
     } catch (error) {

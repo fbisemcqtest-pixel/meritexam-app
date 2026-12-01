@@ -227,10 +227,17 @@ export function StudentRecordModal({
                             row.kind === 'absent' ? 'text-red-700' : 'text-slate-900'
                           }`}
                         >
-                          {row.obtainedMarks} / {row.totalMarks}{' '}
-                          <span className="text-xs font-bold text-slate-600">
-                            ({row.percentage}%)
-                          </span>
+                          <div>
+                            {row.obtainedMarks} / {row.totalMarks}{' '}
+                            <span className="text-xs font-bold text-slate-600">
+                              ({row.percentage}%)
+                            </span>
+                          </div>
+                          {row.attempt?.negativeMarking && (
+                            <div className="text-[11px] font-medium text-rose-700 mt-0.5">
+                              Negative: −{Math.round(row.breakdown.wrong * (row.attempt.negativeMarksPerWrong ?? 1) * 100) / 100}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-4 text-xs tabular-nums text-slate-600 whitespace-nowrap">
                           {row.breakdown.total === 0 ? (
